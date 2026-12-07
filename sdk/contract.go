@@ -15,24 +15,24 @@ type Capabilities struct {
 }
 
 type CatalogEntry struct {
-	ModelID                string          `json:"model_id"`
-	TenantID               string          `json:"tenant_id"`
-	Key                    string          `json:"key"`
-	DisplayName            string          `json:"display_name"`
-	Provider               string          `json:"provider"`
-	ProviderModel          string          `json:"provider_model"`
-	Protocol               string          `json:"protocol"`
-	Params                 map[string]any  `json:"params,omitempty"`
-	Credential             SecretReference `json:"credential"`
-	Capabilities           Capabilities    `json:"capabilities"`
-	ContextWindow          int64           `json:"context_window"`
-	MaxOutputTokens        int64           `json:"max_output_tokens"`
-	InputMicrosPerMillion  int64           `json:"input_micros_per_million"`
-	OutputMicrosPerMillion int64           `json:"output_micros_per_million"`
-	Status                 string          `json:"status"`
-	Version                int64           `json:"version"`
-	CreatedAt              time.Time       `json:"created_at"`
-	UpdatedAt              time.Time       `json:"updated_at"`
+	ModelID                string           `json:"model_id"`
+	TenantID               string           `json:"tenant_id"`
+	Key                    string           `json:"key"`
+	DisplayName            string           `json:"display_name"`
+	Provider               string           `json:"provider"`
+	ProviderModel          string           `json:"provider_model"`
+	Protocol               string           `json:"protocol"`
+	Params                 map[string]any   `json:"params,omitempty"`
+	Credential             *SecretReference `json:"credential,omitempty"`
+	Capabilities           Capabilities     `json:"capabilities"`
+	ContextWindow          int64            `json:"context_window"`
+	MaxOutputTokens        int64            `json:"max_output_tokens"`
+	InputMicrosPerMillion  int64            `json:"input_micros_per_million"`
+	OutputMicrosPerMillion int64            `json:"output_micros_per_million"`
+	Status                 string           `json:"status"`
+	Version                int64            `json:"version"`
+	CreatedAt              time.Time        `json:"created_at"`
+	UpdatedAt              time.Time        `json:"updated_at"`
 }
 
 type ModelWriteRequest struct {
@@ -43,7 +43,7 @@ type ModelWriteRequest struct {
 	ProviderModel          string         `json:"provider_model"`
 	Protocol               string         `json:"protocol"`
 	Params                 map[string]any `json:"params,omitempty"`
-	CredentialSecretID     string         `json:"credential_secret_id"`
+	CredentialSecretID     string         `json:"credential_secret_id,omitempty"`
 	Capabilities           Capabilities   `json:"capabilities"`
 	ContextWindow          int64          `json:"context_window"`
 	MaxOutputTokens        int64          `json:"max_output_tokens"`

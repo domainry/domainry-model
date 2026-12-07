@@ -328,7 +328,7 @@ func normalizeModelRequest(request model.ModelWriteRequest) model.ModelWriteRequ
 }
 
 func validateModelRequest(request model.ModelWriteRequest, update bool) error {
-	if request.TenantID == "" || request.Key == "" || request.DisplayName == "" || request.Provider == "" || request.ProviderModel == "" || request.Protocol == "" || request.CredentialSecretID == "" || request.ContextWindow < 1 || request.MaxOutputTokens < 1 || request.InputMicrosPerMillion < 0 || request.OutputMicrosPerMillion < 0 || (update && request.ExpectedVersion < 1) {
+	if request.TenantID == "" || request.Key == "" || request.DisplayName == "" || request.Provider == "" || request.ProviderModel == "" || request.Protocol == "" || request.ContextWindow < 1 || request.MaxOutputTokens < 1 || request.InputMicrosPerMillion < 0 || request.OutputMicrosPerMillion < 0 || (update && request.ExpectedVersion < 1) {
 		return ErrInvalid
 	}
 	if request.Provider == "aws_bedrock" || request.Provider == "sagemaker_tgi" {
@@ -344,13 +344,17 @@ func validateModelRequest(request model.ModelWriteRequest, update bool) error {
 }
 
 func modelFromRequest(request model.ModelWriteRequest) model.CatalogEntry {
-	return model.CatalogEntry{
+	entry := model.CatalogEntry{
 		TenantID: request.TenantID, Key: request.Key, DisplayName: request.DisplayName, Provider: request.Provider,
 		ProviderModel: request.ProviderModel, Protocol: request.Protocol, Params: request.Params,
-		Credential: model.SecretReference{SecretID: request.CredentialSecretID}, Capabilities: request.Capabilities,
+		Capabilities:  request.Capabilities,
 		ContextWindow: request.ContextWindow, MaxOutputTokens: request.MaxOutputTokens,
 		InputMicrosPerMillion: request.InputMicrosPerMillion, OutputMicrosPerMillion: request.OutputMicrosPerMillion,
 	}
+	if request.CredentialSecretID != "" {
+		entry.Credential = &model.SecretReference{SecretID: request.CredentialSecretID}
+	}
+	return entry
 }
 
 func normalizePolicyRequest(request model.PolicyWriteRequest) model.PolicyWriteRequest {

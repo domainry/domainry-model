@@ -7,7 +7,7 @@
 - `ModelCatalog` 保存 Provider、模型名、非敏感参数、能力、上下文窗口和内部价格。
 - `ModelPolicy` 按企业、组织、用户、角色和 Workspace 限定模型、Provider、协议和价格上限。
 - `ModelRoute` 根据作用域和所需能力做确定性路由，并记录不含 Prompt 的路由事实。
-- 凭据字段只保存 `credential.secret_id`，没有 Secret Value、API Key 或租约 Token。
+- 需要 API 凭证的模型只保存 `credential.secret_id`，没有 Secret Value、API Key 或租约 Token；Codex 编程环境使用 ChatGPT 登录时不保存模型凭证引用。
 
 Runtime 启动链路应当是：Control 请求模型路由 → Control 向 `domainry-secret` 签发绑定 Node 的短租约 → Node 兑换租约 → Node 把 Provider、模型、参数和凭据一次性注入 Runtime 内存。Model 服务不参与 Provider 请求，浏览器也不能获得 Secret Lease。
 
