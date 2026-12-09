@@ -2,10 +2,9 @@ package modelgateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +13,8 @@ import (
 	identityhttp "github.com/domainry/domainry-identity-sdk/httpmiddleware"
 	domain "github.com/domainry/praxis-llm-gateway/internal/domain/modelgateway"
 	handlers "github.com/domainry/praxis-llm-gateway/internal/handlers/modelgateway"
+	protocol "github.com/domainry/praxis-protocol/go/v9"
+	"github.com/domainry/praxis-protocol/go/v9/managementhttp"
 )
 
 type ConfigurationWriter interface {
@@ -53,72 +54,98 @@ type Dependencies struct {
 }
 
 type managementHandler struct {
-	mux            *http.ServeMux
-	security       *identityhttp.Middleware
-	authorization  identitysdk.Authorization
-	writer         ConfigurationWriter
-	reader         ConfigurationReader
-	auditor        ManagementSecurityAuditor
-	rateLimiter    ManagementRateLimiter
-	clock          handlers.Clock
-	allowedOrigins map[string]bool
-	development    bool
+	transport     http.Handler
+	security      *identityhttp.Middleware
+	authorization identitysdk.Authorization
+	writer        ConfigurationWriter
+	reader        ConfigurationReader
+	auditor       ManagementSecurityAuditor
+	rateLimiter   ManagementRateLimiter
+	clock         handlers.Clock
 }
 
 func NewManagement(dependencies Dependencies) (http.Handler, error) {
 	if dependencies.Authenticator == nil || dependencies.Authorization == nil || dependencies.Writer == nil ||
-		dependencies.Reader == nil || dependencies.Auditor == nil || dependencies.RateLimiter == nil || dependencies.Clock == nil ||
-		validateEndpointPolicies(managementEndpointPolicies) != nil {
+		dependencies.Reader == nil || dependencies.Auditor == nil || dependencies.RateLimiter == nil || dependencies.Clock == nil {
 		return nil, errors.New("model management dependencies are required")
 	}
-	allowedOrigins := make(map[string]bool, len(dependencies.AllowedOrigins))
+	allowedOriginSet := make(map[string]struct{}, len(dependencies.AllowedOrigins))
 	for _, raw := range dependencies.AllowedOrigins {
 		origin, err := canonicalOrigin(raw, dependencies.Development)
 		if err != nil {
 			return nil, err
 		}
-		allowedOrigins[origin] = true
+		allowedOriginSet[origin] = struct{}{}
 	}
-	if len(allowedOrigins) == 0 {
+	if len(allowedOriginSet) == 0 {
 		return nil, errors.New("model management origins are required")
 	}
+	allowedOrigins := make([]string, 0, len(allowedOriginSet))
+	for origin := range allowedOriginSet {
+		allowedOrigins = append(allowedOrigins, origin)
+	}
+	sort.Strings(allowedOrigins)
+	policies, err := buildEndpointPolicies(allowedOrigins)
+	if err != nil {
+		return nil, err
+	}
 	handler := &managementHandler{
-		mux: http.NewServeMux(), authorization: dependencies.Authorization,
-		writer: dependencies.Writer, reader: dependencies.Reader, auditor: dependencies.Auditor,
-		rateLimiter: dependencies.RateLimiter,
-		clock:       dependencies.Clock, allowedOrigins: allowedOrigins, development: dependencies.Development,
+		authorization: dependencies.Authorization,
+		writer:        dependencies.Writer, reader: dependencies.Reader, auditor: dependencies.Auditor,
+		rateLimiter: dependencies.RateLimiter, clock: dependencies.Clock,
 	}
 	security, err := identityhttp.New(dependencies.Authenticator, identityhttp.WithErrorWriter(handler.identityError))
 	if err != nil {
 		return nil, err
 	}
 	handler.security = security
-	for _, policy := range managementEndpointPolicies {
+	securityPolicies := make([]protocol.ManagementEndpointSecurityPolicy, len(policies))
+	for index, policy := range policies {
+		securityPolicies[index] = policy.ManagementEndpointSecurityPolicy
+	}
+	registry, err := managementhttp.New(managementhttp.Config{
+		Policies: securityPolicies,
+		Observe:  handler.observeTransportRejection,
+		Principal: func(ctx context.Context) managementhttp.PrincipalFacts {
+			principal, ok := identitysdk.PrincipalFromContext(ctx)
+			if !ok {
+				return managementhttp.PrincipalFacts{}
+			}
+			return managementhttp.PrincipalFacts{
+				TenantID: principal.TenantID, UserID: principal.UserID, AuthorizationRevision: principal.AuthorizationRevision,
+			}
+		},
+		Reject: writeTransportRejection,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, policy := range policies {
 		endpoint, err := handler.endpoint(policy)
 		if err != nil {
 			return nil, err
 		}
-		if policy.Reauthorization {
+		if policy.Assurance.ReauthorizationRequired {
 			endpoint = handler.requireReauthorization(policy, endpoint)
 		}
 		endpoint = handler.enforceRateLimit(policy, endpoint)
 		endpoint = handler.requireCapability(policy, endpoint)
 		endpoint = handler.requirePasswordChanged(endpoint)
 		endpoint = security.Authenticate(endpoint)
-		endpoint = handler.enforceRequestShape(policy, endpoint)
-		endpoint = handler.enforceCORS(policy, endpoint)
 		endpoint = handler.withPolicy(policy, endpoint)
-		handler.mux.Handle(policy.Method+" "+policy.Path, endpoint)
+		if err := registry.Handle(policy.ID, endpoint); err != nil {
+			return nil, err
+		}
+	}
+	handler.transport, err = registry.Handler()
+	if err != nil {
+		return nil, err
 	}
 	return handler, nil
 }
 
 func (handler *managementHandler) ServeHTTP(response http.ResponseWriter, request *http.Request) {
-	setSecurityHeaders(response)
-	if handler.preflight(response, request) {
-		return
-	}
-	handler.mux.ServeHTTP(response, request)
+	handler.transport.ServeHTTP(response, request)
 }
 
 func (handler *managementHandler) endpoint(policy EndpointPolicy) (http.Handler, error) {
@@ -209,7 +236,8 @@ func (handler *managementHandler) listConnections(response http.ResponseWriter, 
 func (handler *managementHandler) publishConnection(response http.ResponseWriter, request *http.Request) {
 	policy := endpointPolicyFromContext(request.Context())
 	var input publishConnectionRequest
-	if !decodeJSON(response, request, policy.BodyLimit, &input) {
+	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, &input); err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", "content_contract_invalid")
 		return
 	}
 	principal, err := managementPrincipal(request, domain.CapabilityConnectionManage)
@@ -278,7 +306,8 @@ func (handler *managementHandler) listPricing(response http.ResponseWriter, requ
 func (handler *managementHandler) publishPricing(response http.ResponseWriter, request *http.Request) {
 	policy := endpointPolicyFromContext(request.Context())
 	var input pricingRequest
-	if !decodeJSON(response, request, policy.BodyLimit, &input) {
+	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, &input); err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", "content_contract_invalid")
 		return
 	}
 	principal, err := managementPrincipal(request, domain.CapabilityPricingManage)
@@ -350,7 +379,8 @@ func (handler *managementHandler) listRoutes(response http.ResponseWriter, reque
 func (handler *managementHandler) publishRoute(response http.ResponseWriter, request *http.Request) {
 	policy := endpointPolicyFromContext(request.Context())
 	var input publishRouteRequest
-	if !decodeJSON(response, request, policy.BodyLimit, &input) {
+	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, &input); err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", "content_contract_invalid")
 		return
 	}
 	principal, err := managementPrincipal(request, domain.CapabilityRouteManage)
@@ -377,7 +407,8 @@ func (handler *managementHandler) publishRoute(response http.ResponseWriter, req
 func (handler *managementHandler) disableRoute(response http.ResponseWriter, request *http.Request) {
 	policy := endpointPolicyFromContext(request.Context())
 	var input disableRouteRequest
-	if !decodeJSON(response, request, policy.BodyLimit, &input) {
+	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, &input); err != nil {
+		handler.reject(response, request, http.StatusBadRequest, "invalid_request", "content_contract_invalid")
 		return
 	}
 	principal, err := managementPrincipal(request, domain.CapabilityRouteManage)
@@ -479,21 +510,6 @@ func paginationQuery(request *http.Request) (int, string, error) {
 		limit = int(parsed)
 	}
 	return limit, strings.TrimSpace(query.Get("cursor")), nil
-}
-
-func decodeJSON(response http.ResponseWriter, request *http.Request, limit int64, target any) bool {
-	request.Body = http.MaxBytesReader(response, request.Body, limit)
-	decoder := json.NewDecoder(request.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		writeError(response, http.StatusBadRequest, "invalid_request")
-		return false
-	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		writeError(response, http.StatusBadRequest, "invalid_request")
-		return false
-	}
-	return true
 }
 
 func (handler *managementHandler) writeMutationResult(response http.ResponseWriter, request *http.Request, status int, value any, replayed bool, err error) {

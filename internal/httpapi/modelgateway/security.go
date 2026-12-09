@@ -16,8 +16,9 @@ import (
 	"time"
 
 	identitysdk "github.com/domainry/domainry-identity-sdk"
-	identityhttp "github.com/domainry/domainry-identity-sdk/httpmiddleware"
 	domain "github.com/domainry/praxis-llm-gateway/internal/domain/modelgateway"
+	protocol "github.com/domainry/praxis-protocol/go/v9"
+	"github.com/domainry/praxis-protocol/go/v9/managementhttp"
 )
 
 type policyContextKey struct{}
@@ -93,159 +94,12 @@ func (handler *managementHandler) withPolicy(policy EndpointPolicy, next http.Ha
 }
 
 func endpointPolicyFromContext(ctx context.Context) EndpointPolicy {
-	if ctx == nil {
-		return EndpointPolicy{ID: "management.unknown", Method: http.MethodGet}
-	}
-	if policy, ok := ctx.Value(policyContextKey{}).(EndpointPolicy); ok {
-		return policy
-	}
-	return EndpointPolicy{ID: "management.unknown", Method: http.MethodGet}
-}
-
-func (handler *managementHandler) enforceCORS(policy EndpointPolicy, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		origins := request.Header.Values("Origin")
-		if len(origins) == 0 {
-			if policy.Write {
-				handler.reject(response, request, http.StatusForbidden, "forbidden", "origin_required")
-				return
-			}
-			next.ServeHTTP(response, request)
-			return
-		}
-		if len(origins) != 1 {
-			handler.reject(response, request, http.StatusForbidden, "forbidden", "origin_ambiguous")
-			return
-		}
-		origin, err := canonicalOrigin(strings.TrimSpace(origins[0]), handler.development)
-		if err != nil || !handler.allowedOrigins[origin] {
-			handler.reject(response, request, http.StatusForbidden, "forbidden", "cors_denied")
-			return
-		}
-		response.Header().Set("Access-Control-Allow-Origin", origin)
-		appendVary(response.Header(), "Origin")
-		next.ServeHTTP(response, request)
-	})
-}
-
-func (handler *managementHandler) preflight(response http.ResponseWriter, request *http.Request) bool {
-	if request.Method != http.MethodOptions {
-		return false
-	}
-	policy := EndpointPolicy{ID: "management.preflight", Method: http.MethodOptions}
-	request = request.WithContext(context.WithValue(request.Context(), policyContextKey{}, policy))
-	origins := request.Header.Values("Origin")
-	methods := request.Header.Values("Access-Control-Request-Method")
-	if len(origins) != 1 || len(methods) != 1 {
-		handler.reject(response, request, http.StatusForbidden, "forbidden", "preflight_invalid")
-		return true
-	}
-	origin, err := canonicalOrigin(strings.TrimSpace(origins[0]), handler.development)
-	method := strings.ToUpper(strings.TrimSpace(methods[0]))
-	if err != nil || !handler.allowedOrigins[origin] || method != http.MethodGet && method != http.MethodPost {
-		handler.reject(response, request, http.StatusForbidden, "forbidden", "cors_denied")
-		return true
-	}
-	probe := request.Clone(request.Context())
-	probe.Method = method
-	_, pattern := handler.mux.Handler(probe)
-	if pattern == "" {
-		handler.reject(response, request, http.StatusForbidden, "forbidden", "preflight_route_denied")
-		return true
-	}
-	requestedHeaders, ok := parsePreflightHeaders(request.Header.Values("Access-Control-Request-Headers"))
-	if !ok {
-		handler.reject(response, request, http.StatusForbidden, "forbidden", "preflight_headers_denied")
-		return true
-	}
-	response.Header().Set("Access-Control-Allow-Origin", origin)
-	response.Header().Set("Access-Control-Allow-Methods", method)
-	if len(requestedHeaders) != 0 {
-		response.Header().Set("Access-Control-Allow-Headers", strings.Join(requestedHeaders, ", "))
-	}
-	response.Header().Set("Access-Control-Max-Age", "600")
-	appendVary(response.Header(), "Origin")
-	appendVary(response.Header(), "Access-Control-Request-Method")
-	appendVary(response.Header(), "Access-Control-Request-Headers")
-	response.WriteHeader(http.StatusNoContent)
-	return true
-}
-
-func parsePreflightHeaders(values []string) ([]string, bool) {
-	allowed := map[string]string{
-		"authorization": "Authorization", "content-type": "Content-Type", "idempotency-key": "Idempotency-Key",
-	}
-	seen := map[string]struct{}{}
-	result := make([]string, 0, 3)
-	for _, value := range values {
-		for _, entry := range strings.Split(value, ",") {
-			entry = strings.ToLower(strings.TrimSpace(entry))
-			canonical, ok := allowed[entry]
-			if !ok || entry == "" {
-				return nil, false
-			}
-			if _, duplicate := seen[entry]; duplicate {
-				continue
-			}
-			seen[entry] = struct{}{}
-			result = append(result, canonical)
+	if ctx != nil {
+		if policy, ok := ctx.Value(policyContextKey{}).(EndpointPolicy); ok {
+			return policy
 		}
 	}
-	sort.Strings(result)
-	return result, true
-}
-
-func (handler *managementHandler) enforceRequestShape(policy EndpointPolicy, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.Method != policy.Method {
-			handler.reject(response, request, http.StatusMethodNotAllowed, "invalid_request", "method_forbidden")
-			return
-		}
-		if !uniqueBearerAuthorization(request) {
-			handler.reject(response, request, http.StatusUnauthorized, "unauthorized", "authorization_header_invalid")
-			return
-		}
-		for _, header := range []string{
-			"X-Tenant-ID", "X-Domainry-Tenant-ID", "X-Praxis-Tenant-ID", "X-User-ID",
-			"X-Domainry-User-ID", "X-Principal-ID", "X-Authorization-Revision", "DPoP",
-		} {
-			if len(request.Header.Values(header)) != 0 {
-				handler.reject(response, request, http.StatusBadRequest, "invalid_request", "identity_header_forbidden")
-				return
-			}
-		}
-		if policy.IdempotencyRequired {
-			values := request.Header.Values("Idempotency-Key")
-			if len(values) != 1 || !domain.ValidConfigurationIdentifier(strings.TrimSpace(values[0])) {
-				handler.reject(response, request, http.StatusBadRequest, "invalid_request", "idempotency_key_invalid")
-				return
-			}
-		} else if len(request.Header.Values("Idempotency-Key")) != 0 {
-			handler.reject(response, request, http.StatusBadRequest, "invalid_request", "idempotency_key_forbidden")
-			return
-		}
-		contentTypes := request.Header.Values("Content-Type")
-		if policy.JSONBody {
-			if len(contentTypes) != 1 || strings.ToLower(strings.TrimSpace(contentTypes[0])) != "application/json" ||
-				len(request.Header.Values("Content-Encoding")) != 0 || request.ContentLength > policy.BodyLimit {
-				handler.reject(response, request, http.StatusBadRequest, "invalid_request", "content_contract_invalid")
-				return
-			}
-		} else if len(contentTypes) != 0 || len(request.Header.Values("Content-Encoding")) != 0 || request.ContentLength > 0 || len(request.TransferEncoding) != 0 {
-			handler.reject(response, request, http.StatusBadRequest, "invalid_request", "body_forbidden")
-			return
-		}
-		next.ServeHTTP(response, request)
-	})
-}
-
-func uniqueBearerAuthorization(request *http.Request) bool {
-	values := request.Header.Values("Authorization")
-	if len(values) != 1 || strings.Contains(values[0], ",") {
-		return false
-	}
-	_, ok := identityhttp.BearerToken(request)
-	return ok
+	return EndpointPolicy{ManagementEndpointSecurityPolicy: protocol.ManagementEndpointSecurityPolicy{ID: "management.unknown"}}
 }
 
 func (handler *managementHandler) requirePasswordChanged(next http.Handler) http.Handler {
@@ -283,7 +137,8 @@ func (handler *managementHandler) enforceRateLimit(policy EndpointPolicy, next h
 		}
 		decision, err := handler.rateLimiter.AllowManagementRequest(request.Context(), domain.ManagementRateLimitRequest{
 			TenantID: principal.TenantID, UserID: principal.UserID, EndpointPolicy: policy.ID,
-			Scope: policy.RateLimitScope, MaximumRequests: policy.RateLimitRequests, WindowSeconds: policy.RateLimitWindowSeconds,
+			Scope: policy.RateLimitScope, MaximumRequests: int64(policy.RateLimit.MaximumRequests),
+			WindowSeconds: int64(policy.RateLimit.WindowSeconds),
 		})
 		if err != nil || decision.Validate() != nil {
 			handler.reject(response, request, http.StatusServiceUnavailable, "rate_limit_unavailable", "rate_limit_unavailable")
@@ -311,7 +166,7 @@ func (handler *managementHandler) requireReauthorization(policy EndpointPolicy, 
 		}
 		decision, err := handler.authorization.Reauthorize(request.Context(), identitysdk.DecisionRequest{
 			Identity: identity,
-			Access:   identitysdk.AccessRequest{ObjectKey: policy.AccessObject, Action: policy.AccessAction},
+			Access:   identitysdk.AccessRequest{ObjectKey: policy.ExactPermission.Resource, Action: policy.ExactPermission.Action},
 		})
 		if err != nil {
 			handler.reject(response, request, http.StatusServiceUnavailable, "identity_unavailable", "reauthorization_failed")
@@ -321,8 +176,8 @@ func (handler *managementHandler) requireReauthorization(policy EndpointPolicy, 
 			handler.reject(response, request, http.StatusForbidden, "forbidden", "reauthorization_denied")
 			return
 		}
-		if decision.UserID != identity.Principal.UserID || decision.ObjectKey != policy.AccessObject ||
-			decision.Action != policy.AccessAction || decision.FieldKey != "" || decision.RecordID != "" ||
+		if decision.UserID != identity.Principal.UserID || decision.ObjectKey != policy.ExactPermission.Resource ||
+			decision.Action != policy.ExactPermission.Action || decision.FieldKey != "" || decision.RecordID != "" ||
 			decision.AuthorizationRevision != identity.Principal.AuthorizationRevision {
 			handler.reject(response, request, http.StatusServiceUnavailable, "identity_unavailable", "reauthorization_invalid")
 			return
@@ -343,6 +198,67 @@ func (handler *managementHandler) identityError(response http.ResponseWriter, re
 		status, publicCode, reason = http.StatusForbidden, "password_change_required", "password_change_required"
 	}
 	handler.reject(response, request, status, publicCode, reason)
+}
+
+func writeTransportRejection(response http.ResponseWriter, rejection managementhttp.Rejection) {
+	publicCode := "invalid_request"
+	switch rejection.Status {
+	case http.StatusUnauthorized:
+		publicCode = "unauthorized"
+	case http.StatusForbidden:
+		publicCode = "forbidden"
+	case http.StatusNotFound:
+		publicCode = "not_found"
+	case http.StatusServiceUnavailable:
+		publicCode = "unavailable"
+	}
+	if rejection.Status == http.StatusUnauthorized {
+		response.Header().Set("WWW-Authenticate", "Bearer")
+	}
+	writeError(response, rejection.Status, publicCode)
+}
+
+func (handler *managementHandler) observeTransportRejection(event managementhttp.RejectionEvent) {
+	random := make([]byte, sha256.Size)
+	if _, err := rand.Read(random); err != nil {
+		return
+	}
+	securityEvent := domain.ManagementSecurityEvent{
+		EventID: hex.EncodeToString(random), Event: domain.ManagementSecurityEventRejected,
+		TenantID: event.Principal.TenantID, UserID: event.Principal.UserID,
+		AuthorizationRevision: event.Principal.AuthorizationRevision,
+		EndpointPolicy:        event.PolicyID, Method: event.Method, Reason: transportRejectionReason(event.Reason),
+		OriginDigest: event.OriginDigest, OccurredAt: handler.clock.Now().UTC(),
+	}
+	if securityEvent.Validate() != nil {
+		return
+	}
+	auditContext, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if err := handler.auditor.RecordManagementSecurityEvent(auditContext, securityEvent); err != nil {
+		slog.Error("model management security audit failed")
+	}
+}
+
+func transportRejectionReason(reason string) string {
+	switch reason {
+	case managementhttp.CodeOriginRequired:
+		return "origin_required"
+	case managementhttp.CodeOriginForbidden:
+		return "cors_denied"
+	case managementhttp.CodePreflightInvalid:
+		return "preflight_invalid"
+	case managementhttp.CodeRouteNotFound:
+		return "route_not_found"
+	case managementhttp.CodeRequestTargetInvalid:
+		return "request_target_invalid"
+	case managementhttp.CodeAuthorizationInvalid:
+		return "authorization_header_invalid"
+	case managementhttp.CodeCSRFInvalid:
+		return "csrf_invalid"
+	default:
+		return "request_shape_invalid"
+	}
 }
 
 func (handler *managementHandler) reject(response http.ResponseWriter, request *http.Request, status int, publicCode, reason string) {
@@ -380,26 +296,8 @@ func (handler *managementHandler) recordRejection(request *http.Request, reason 
 	auditContext, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), 500*time.Millisecond)
 	defer cancel()
 	if err := handler.auditor.RecordManagementSecurityEvent(auditContext, event); err != nil {
-		slog.Error("model management security audit failed", "error", err)
+		slog.Error("model management security audit failed")
 	}
-}
-
-func setSecurityHeaders(response http.ResponseWriter) {
-	response.Header().Set("Cache-Control", "no-store")
-	response.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
-	response.Header().Set("Referrer-Policy", "no-referrer")
-	response.Header().Set("X-Content-Type-Options", "nosniff")
-}
-
-func appendVary(header http.Header, value string) {
-	for _, existing := range header.Values("Vary") {
-		for _, entry := range strings.Split(existing, ",") {
-			if strings.EqualFold(strings.TrimSpace(entry), value) {
-				return
-			}
-		}
-	}
-	header.Add("Vary", value)
 }
 
 func writeError(response http.ResponseWriter, status int, code string) {

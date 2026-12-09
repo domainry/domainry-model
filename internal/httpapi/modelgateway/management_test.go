@@ -14,27 +14,34 @@ import (
 	identitysdk "github.com/domainry/domainry-identity-sdk"
 	domain "github.com/domainry/praxis-llm-gateway/internal/domain/modelgateway"
 	handlers "github.com/domainry/praxis-llm-gateway/internal/handlers/modelgateway"
+	protocol "github.com/domainry/praxis-protocol/go/v9"
 )
 
 const managementTestOrigin = "https://console.example.com"
 
 func TestManagementEndpointPoliciesAreCompleteAndBearerOnly(t *testing.T) {
-	policies := EndpointPolicies()
-	if len(policies) != 10 {
-		t.Fatalf("endpoint policy count = %d", len(policies))
+	policies, err := buildEndpointPolicies([]string{managementTestOrigin})
+	if err != nil || len(policies) != 10 {
+		t.Fatalf("endpoint policy count = %d error=%v", len(policies), err)
 	}
 	if err := validateEndpointPolicies(policies); err != nil {
 		t.Fatal(err)
 	}
 	for _, policy := range policies {
-		if policy.CredentialMode != CredentialModeBearerOnly || policy.CSRFMode != CSRFModeBearerOnly {
+		if policy.CredentialMode != protocol.ManagementCredentialBearerOnly || policy.CSRF != protocol.ManagementCSRFNotApplicableBearerOnly {
 			t.Fatalf("policy %#v does not declare bearer-only CSRF semantics", policy)
 		}
-		if policy.Write && (!policy.IdempotencyRequired || !policy.Reauthorization) {
+		write := policy.Kind == protocol.ManagementEndpointWrite
+		if write && (policy.Idempotency != protocol.ManagementIdempotencyRequired || !policy.Assurance.ReauthorizationRequired || !policy.CORS.RequireOrigin) {
 			t.Fatalf("write policy %#v is missing a security gate", policy)
 		}
-		if policy.RateLimitScope != domain.ManagementRateLimitScopeTenantUserEndpoint || policy.RateLimitRequests < 1 || policy.RateLimitWindowSeconds != 60 {
+		if policy.RateLimitScope != domain.ManagementRateLimitScopeTenantUserEndpoint || policy.RateLimit.MaximumRequests < 1 || policy.RateLimit.WindowSeconds != 60 {
 			t.Fatalf("policy %#v is missing a management rate limit", policy)
+		}
+		if policy.ID == "connection.revoke" || policy.ID == "pricing.retire" {
+			if policy.Body.MaximumBytes != 0 || policy.Body.ContentType != nil || policy.Body.StrictJSON {
+				t.Fatalf("bodyless policy %#v declares a request body", policy)
+			}
 		}
 	}
 }
@@ -140,15 +147,22 @@ func TestManagementSecurityChainFailsClosed(t *testing.T) {
 			status: http.StatusUnauthorized, audit: "authorization_header_invalid", authCalls: 0,
 		},
 		{
+			name: "ambient cookie with bearer", method: http.MethodGet, path: managementBasePath + "/connections",
+			configure: func(_ *managementTestApplication, request *http.Request) {
+				request.Header.Set("Cookie", "session=ambient")
+			},
+			status: http.StatusUnauthorized, audit: "authorization_header_invalid", authCalls: 0,
+		},
+		{
 			name: "implicit head denied", method: http.MethodHead, path: managementBasePath + "/connections",
-			status: http.StatusMethodNotAllowed, audit: "method_forbidden", authCalls: 0,
+			status: http.StatusBadRequest, audit: "request_shape_invalid", authCalls: 0,
 		},
 		{
 			name: "spoofed tenant", method: http.MethodGet, path: managementBasePath + "/connections",
 			configure: func(_ *managementTestApplication, request *http.Request) {
 				request.Header.Set("X-Tenant-ID", "tenant-b")
 			},
-			status: http.StatusBadRequest, audit: "identity_header_forbidden", authCalls: 0,
+			status: http.StatusBadRequest, audit: "request_shape_invalid", authCalls: 0,
 		},
 		{
 			name: "missing capability", method: http.MethodGet, path: managementBasePath + "/connections",
