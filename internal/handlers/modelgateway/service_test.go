@@ -58,7 +58,8 @@ func TestInvokeKeepsCredentialServerSideAndPersistsAttemptBeforeProvider(t *test
 	}) {
 		t.Fatalf("context admission request = %#v", service.contexts.(*contextStub).request)
 	}
-	if secrets.request.GrantID != "grant-1" || secrets.request.RouteKey != "primary" || secrets.request.RouteRevision != "route-rev-1" ||
+	if secrets.request.UserID != "user-a" || secrets.request.RuntimeID != "runtime-a" || secrets.request.WorkspaceID != "workspace-a" ||
+		secrets.request.GrantID != "grant-1" || secrets.request.RouteKey != "primary" || secrets.request.RouteRevision != "route-rev-1" ||
 		secrets.request.ConnectionKey != "connection-1" || secrets.request.ConnectionRevision != "connection-rev-1" ||
 		secrets.request.Purpose != "native_model_provider" {
 		t.Fatalf("secret use scope = %#v", secrets.request)

@@ -168,7 +168,9 @@ func Invoke(
 	defer releaseInvocationPermit(limiter, permit)
 
 	credential, err := secrets.Use(ctx, domain.SecretUseRequest{
-		TenantID: input.Principal.TenantID, SecretID: route.CredentialSecretID, GrantID: route.CredentialGrantID,
+		TenantID: input.Principal.TenantID, UserID: input.Principal.UserID,
+		RuntimeID: input.Principal.RuntimeID, WorkspaceID: input.WorkspaceID,
+		SecretID: route.CredentialSecretID, GrantID: route.CredentialGrantID,
 		RouteKey: route.RouteKey, RouteRevision: route.RouteRevision, ConnectionKey: route.ConnectionKey,
 		ConnectionRevision: route.ConnectionRevision, Purpose: route.CredentialPurpose,
 	})

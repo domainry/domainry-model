@@ -134,6 +134,7 @@ func (client *SecretClient) Use(ctx context.Context, request domain.SecretUseReq
 		return nil, domain.ErrCredentialUnavailable
 	}
 	payload, err := json.Marshal(secretUsePayload{
+		UserID: request.UserID, RuntimeID: request.RuntimeID, WorkspaceID: request.WorkspaceID,
 		GrantID: request.GrantID, SecretID: request.SecretID,
 		RouteKey: request.RouteKey, RouteRevision: request.RouteRevision,
 		ConnectionKey: request.ConnectionKey, ConnectionRevision: request.ConnectionRevision,
@@ -178,6 +179,9 @@ func (*SecretClient) String() string   { return "[secret-client]" }
 func (*SecretClient) GoString() string { return "[secret-client]" }
 
 type secretUsePayload struct {
+	UserID             string `json:"user_id"`
+	RuntimeID          string `json:"runtime_id"`
+	WorkspaceID        string `json:"workspace_id"`
 	GrantID            string `json:"grant_id"`
 	SecretID           string `json:"secret_id"`
 	RouteKey           string `json:"route_key"`

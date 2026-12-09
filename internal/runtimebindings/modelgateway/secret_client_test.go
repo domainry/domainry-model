@@ -61,13 +61,14 @@ func TestSecretClientUsesExactTenantTokenAndCompositeRouteScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{
+		"user_id": "user-a", "runtime_id": "runtime-a", "workspace_id": "workspace-a",
 		"grant_id": "grant-a", "secret_id": "secret-a", "route_key": "route-a", "route_revision": "route-revision-a",
 		"connection_key": "connection-a", "connection_revision": "connection-revision-a", "purpose": "native_model_provider",
 	}
 	if !reflect.DeepEqual(payload, want) {
 		t.Fatalf("payload = %#v", payload)
 	}
-	for _, forbidden := range []string{"tenant_id", "user_id", "runtime_id", "authorization_revision"} {
+	for _, forbidden := range []string{"tenant_id", "authorization_revision"} {
 		if _, exists := payload[forbidden]; exists {
 			t.Fatalf("payload contains %s", forbidden)
 		}
@@ -132,6 +133,9 @@ func TestSecretClientRejectsUnsafeOrAmbiguousResponses(t *testing.T) {
 func TestSecretClientRejectsInvalidScopeBeforeTokenExchange(t *testing.T) {
 	tests := map[string]func(*domain.SecretUseRequest){
 		"tenant":              func(request *domain.SecretUseRequest) { request.TenantID = "" },
+		"user":                func(request *domain.SecretUseRequest) { request.UserID = "" },
+		"runtime":             func(request *domain.SecretUseRequest) { request.RuntimeID = "" },
+		"workspace":           func(request *domain.SecretUseRequest) { request.WorkspaceID = "" },
 		"secret":              func(request *domain.SecretUseRequest) { request.SecretID = "../secret" },
 		"grant":               func(request *domain.SecretUseRequest) { request.GrantID = "" },
 		"route":               func(request *domain.SecretUseRequest) { request.RouteKey = "" },
@@ -250,7 +254,8 @@ func testSecretClient(tokens ServiceTokenSource, roundTripper http.RoundTripper)
 
 func validSecretUseRequest() domain.SecretUseRequest {
 	return domain.SecretUseRequest{
-		TenantID: "tenant-a", SecretID: "secret-a", GrantID: "grant-a",
+		TenantID: "tenant-a", UserID: "user-a", RuntimeID: "runtime-a", WorkspaceID: "workspace-a",
+		SecretID: "secret-a", GrantID: "grant-a",
 		RouteKey: "route-a", RouteRevision: "route-revision-a",
 		ConnectionKey: "connection-a", ConnectionRevision: "connection-revision-a", Purpose: "native_model_provider",
 	}

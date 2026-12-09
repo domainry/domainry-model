@@ -480,6 +480,9 @@ func (envelope SettlementEnvelope) Evidence() (SettlementEvidence, error) {
 
 type SecretUseRequest struct {
 	TenantID           string
+	UserID             string
+	RuntimeID          string
+	WorkspaceID        string
 	SecretID           string
 	GrantID            string
 	RouteKey           string
@@ -491,7 +494,8 @@ type SecretUseRequest struct {
 
 func (request SecretUseRequest) Validate() error {
 	for _, value := range []string{
-		request.TenantID, request.SecretID, request.GrantID, request.RouteKey,
+		request.TenantID, request.UserID, request.RuntimeID, request.WorkspaceID,
+		request.SecretID, request.GrantID, request.RouteKey,
 		request.RouteRevision, request.ConnectionKey, request.ConnectionRevision,
 	} {
 		if !ValidConfigurationIdentifier(value) {
