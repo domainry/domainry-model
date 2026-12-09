@@ -1,16 +1,16 @@
-FROM golang:1.26-alpine AS build
+FROM golang:1.27.4-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/domainry-model .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/praxis-llm-gateway .
 
 FROM alpine:3.22
-RUN addgroup -S domainry && adduser -S -G domainry domainry
+RUN addgroup -S praxis && adduser -S -G praxis praxis
 WORKDIR /app
-COPY --from=build /out/domainry-model /usr/local/bin/domainry-model
-RUN mkdir -p /app/data /app/config /var/lib/domainry-model \
-    && chown -R domainry:domainry /app /var/lib/domainry-model
-USER domainry
+COPY --from=build /out/praxis-llm-gateway /usr/local/bin/praxis-llm-gateway
+RUN mkdir -p /app/data /app/config /var/lib/praxis-llm-gateway \
+	&& chown -R praxis:praxis /app /var/lib/praxis-llm-gateway
+USER praxis
 EXPOSE 31940
-ENTRYPOINT ["/usr/local/bin/domainry-model"]
+ENTRYPOINT ["/usr/local/bin/praxis-llm-gateway"]
