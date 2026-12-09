@@ -144,6 +144,7 @@ func ReconcilePermissions(ctx context.Context, workload *serviceidentity.Client,
 
 func permissionDefinitions() []identitysdk.PermissionDefinition {
 	return []identitysdk.PermissionDefinition{
+		permissionDefinition(domain.CapabilityInvoke, "Invoke published models", "调用已发布模型", "公開モデルを呼び出す"),
 		permissionDefinition(domain.CapabilityCatalogRead, "View published model catalog", "查看已发布模型目录", "公開モデルカタログを表示"),
 		permissionDefinition(domain.CapabilityConnectionManage, "Manage model provider connections", "管理模型供应商连接", "モデルプロバイダー接続を管理"),
 		permissionDefinition(domain.CapabilityPricingManage, "Manage model pricing", "管理模型定价", "モデル料金を管理"),
