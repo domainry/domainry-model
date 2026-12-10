@@ -35,7 +35,7 @@ func TestConfigurationRecordsRejectMalformedResourceIdentifiers(t *testing.T) {
 	connection := ProviderConnectionRevision{
 		TenantID: "tenant-a", ConnectionKey: "provider", ConnectionRevision: "connection-1", Provider: "openai",
 		Upstream: "https://api.openai.com", CredentialSecretID: "secret-a", CredentialGrantID: "grant-a",
-		CredentialPurpose: "native_model_provider", AuthScheme: "bearer", Status: "active",
+		CredentialPurpose: "native_model_provider", AuthScheme: "bearer", Status: "active", Revision: 1,
 	}
 	connection.CredentialGrantID = "../foreign"
 	if connection.Validate() == nil {
@@ -45,7 +45,7 @@ func TestConfigurationRecordsRejectMalformedResourceIdentifiers(t *testing.T) {
 		TenantID: "tenant-a", RouteKey: "primary", RouteRevision: "route-1", ConnectionKey: "provider",
 		ConnectionRevision: "connection-1", PricingRevision: "pricing-1", Protocol: ProtocolOpenAIResponses,
 		UpstreamModel: "gpt-5", MaxRequestBytes: 1024, MaxOutputTokens: 128, MaxRequestsPerMinute: 60,
-		MaxConcurrentInvocations: 10, MaxInvocationDurationMillis: 60_000, Status: "published",
+		MaxConcurrentInvocations: 10, MaxInvocationDurationMillis: 60_000, Status: "published", Revision: 1,
 	}
 	route.ConnectionRevision = " revision-1"
 	if route.Validate() == nil {
@@ -70,7 +70,7 @@ func TestConfigurationMutationBindsPrincipalOperationAndCommand(t *testing.T) {
 	connection := ProviderConnectionRevision{
 		TenantID: "tenant-a", ConnectionKey: "provider", ConnectionRevision: "connection-1", Provider: "openai",
 		Upstream: "https://api.openai.com", CredentialSecretID: "secret-a", CredentialGrantID: "grant-a",
-		CredentialPurpose: "native_model_provider", AuthScheme: "bearer", Status: "active",
+		CredentialPurpose: "native_model_provider", AuthScheme: "bearer", Status: "active", Revision: 1,
 	}
 	mutation, err := NewConnectionConfigurationMutation(principal, "mutation-1", connection)
 	if err != nil || mutation.Validate("tenant-a", CapabilityConnectionManage, OperationConnectionPublish) != nil ||
@@ -98,14 +98,18 @@ func TestPricingRetirementMutationBindsTenantActorAndRevision(t *testing.T) {
 		TenantID: "tenant-a", SubjectID: "admin-a", AuthorizationRevision: "authorization-1",
 		Capabilities: map[string]struct{}{CapabilityPricingManage: {}},
 	}
-	mutation, err := NewPricingRetireMutation(principal, "mutation-1", "pricing-1")
+	mutation, err := NewPricingRetireMutation(principal, "mutation-1", "pricing-1", 1)
 	if err != nil || mutation.Validate("tenant-a", CapabilityPricingManage, OperationPricingRetire) != nil {
 		t.Fatalf("mutation=%#v error=%v", mutation, err)
 	}
 	if mutation.CommandDigest != ConfigurationMutationFingerprint(
-		principal, PricingRetireFingerprint("tenant-a", "pricing-1"),
+		principal, PricingRetireFingerprint("tenant-a", "pricing-1", 1),
 	) {
 		t.Fatal("pricing retirement mutation is not bound to its command")
+	}
+	otherVersion, err := NewPricingRetireMutation(principal, "mutation-2", "pricing-1", 2)
+	if err != nil || mutation.CommandDigest == otherVersion.CommandDigest {
+		t.Fatal("pricing retirement mutation is not bound to the expected resource revision")
 	}
 	retired := PricingRevisionRecord{
 		TenantID: "tenant-a",
@@ -116,7 +120,7 @@ func TestPricingRetirementMutationBindsTenantActorAndRevision(t *testing.T) {
 			InputCreditUnitsPerMillion: 1, OutputCreditUnitsPerMillion: 1,
 			CacheReadCreditUnitsPerMillion: 1, CacheWriteCreditUnitsPerMillion: 1,
 		},
-		Status: "retired",
+		Status: "retired", Revision: 2,
 	}
 	if retired.Validate() != nil {
 		t.Fatal("retired pricing revision was rejected")

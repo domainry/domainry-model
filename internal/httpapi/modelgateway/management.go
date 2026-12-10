@@ -3,6 +3,7 @@ package modelgateway
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -256,23 +257,34 @@ func (handler *managementHandler) publishConnection(response http.ResponseWriter
 			AuthHeaderName: input.AuthHeaderName,
 		},
 	)
-	handler.writeMutationResult(response, request, http.StatusCreated, connectionDTO(connection), replayed, err)
+	handler.writeVersionedMutationResult(
+		response, request, http.StatusCreated, connectionDTO(connection), connection.Revision, replayed, err,
+	)
 }
 
 func (handler *managementHandler) revokeConnection(response http.ResponseWriter, request *http.Request) {
+	expectedRevision, err := expectedRevision(request, false)
+	if err != nil {
+		handler.writeConfigurationError(response, request, err)
+		return
+	}
 	principal, err := managementPrincipal(request, domain.CapabilityConnectionManage)
 	if err != nil {
 		handler.writeConfigurationError(response, request, err)
 		return
 	}
-	replayed, err := handlers.RevokeConnection(
+	revision, replayed, err := handlers.RevokeConnection(
 		request.Context(), handler.writer, handler.clock, principal,
 		handlers.RevokeConnectionCommand{
 			MutationID:    strings.TrimSpace(request.Header.Get("Idempotency-Key")),
 			ConnectionKey: request.PathValue("connectionKey"), ConnectionRevision: request.PathValue("connectionRevision"),
+			ExpectedRevision: expectedRevision,
 		},
 	)
-	handler.writeMutationResult(response, request, http.StatusOK, map[string]string{"status": "revoked"}, replayed, err)
+	handler.writeVersionedMutationResult(
+		response, request, http.StatusOK, mutationStatusResponse{Status: "revoked", Revision: revision},
+		revision, replayed, err,
+	)
 }
 
 func (handler *managementHandler) listPricing(response http.ResponseWriter, request *http.Request) {
@@ -329,23 +341,34 @@ func (handler *managementHandler) publishPricing(response http.ResponseWriter, r
 			CacheWriteCreditUnitsPerMillion:    input.CacheWriteCreditUnitsPerMillion,
 		}},
 	)
-	handler.writeMutationResult(response, request, http.StatusCreated, pricingDTO(record), replayed, err)
+	handler.writeVersionedMutationResult(
+		response, request, http.StatusCreated, pricingDTO(record), record.Revision, replayed, err,
+	)
 }
 
 func (handler *managementHandler) retirePricing(response http.ResponseWriter, request *http.Request) {
+	expectedRevision, err := expectedRevision(request, false)
+	if err != nil {
+		handler.writeConfigurationError(response, request, err)
+		return
+	}
 	principal, err := managementPrincipal(request, domain.CapabilityPricingManage)
 	if err != nil {
 		handler.writeConfigurationError(response, request, err)
 		return
 	}
-	replayed, err := handlers.RetirePricing(
+	revision, replayed, err := handlers.RetirePricing(
 		request.Context(), handler.writer, handler.clock, principal,
 		handlers.RetirePricingCommand{
-			MutationID:      strings.TrimSpace(request.Header.Get("Idempotency-Key")),
-			PricingRevision: request.PathValue("pricingRevision"),
+			MutationID:       strings.TrimSpace(request.Header.Get("Idempotency-Key")),
+			PricingRevision:  request.PathValue("pricingRevision"),
+			ExpectedRevision: expectedRevision,
 		},
 	)
-	handler.writeMutationResult(response, request, http.StatusOK, map[string]string{"status": "retired"}, replayed, err)
+	handler.writeVersionedMutationResult(
+		response, request, http.StatusOK, mutationStatusResponse{Status: "retired", Revision: revision},
+		revision, replayed, err,
+	)
 }
 
 func (handler *managementHandler) listRoutes(response http.ResponseWriter, request *http.Request) {
@@ -377,6 +400,11 @@ func (handler *managementHandler) listRoutes(response http.ResponseWriter, reque
 }
 
 func (handler *managementHandler) publishRoute(response http.ResponseWriter, request *http.Request) {
+	expectedRevision, err := expectedRevision(request, true)
+	if err != nil {
+		handler.writeConfigurationError(response, request, err)
+		return
+	}
 	policy := endpointPolicyFromContext(request.Context())
 	var input publishRouteRequest
 	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, &input); err != nil {
@@ -392,7 +420,7 @@ func (handler *managementHandler) publishRoute(response http.ResponseWriter, req
 		request.Context(), handler.writer, handler.clock, principal,
 		handlers.PublishRouteCommand{
 			MutationID: strings.TrimSpace(request.Header.Get("Idempotency-Key")), RouteKey: input.RouteKey,
-			RouteRevision: input.RouteRevision, ExpectedRouteRevision: input.ExpectedRouteRevision,
+			RouteRevision: input.RouteRevision, ExpectedRevision: expectedRevision,
 			ConnectionKey: input.ConnectionKey, ConnectionRevision: input.ConnectionRevision,
 			PricingRevision: input.PricingRevision, Protocol: input.Protocol, UpstreamModel: input.UpstreamModel,
 			MaxRequestBytes: input.MaxRequestBytes, MaxOutputTokens: input.MaxOutputTokens,
@@ -401,10 +429,17 @@ func (handler *managementHandler) publishRoute(response http.ResponseWriter, req
 			MaxInvocationDurationMillis: input.MaxInvocationDurationMillis,
 		},
 	)
-	handler.writeMutationResult(response, request, http.StatusCreated, routeDTO(route), replayed, err)
+	handler.writeVersionedMutationResult(
+		response, request, http.StatusCreated, routeDTO(route), route.Revision, replayed, err,
+	)
 }
 
 func (handler *managementHandler) disableRoute(response http.ResponseWriter, request *http.Request) {
+	expectedRevision, err := expectedRevision(request, false)
+	if err != nil {
+		handler.writeConfigurationError(response, request, err)
+		return
+	}
 	policy := endpointPolicyFromContext(request.Context())
 	var input disableRouteRequest
 	if err := managementhttp.DecodeStrictJSON(request, policy.ManagementEndpointSecurityPolicy, &input); err != nil {
@@ -416,14 +451,17 @@ func (handler *managementHandler) disableRoute(response http.ResponseWriter, req
 		handler.writeConfigurationError(response, request, err)
 		return
 	}
-	replayed, err := handlers.DisableRoute(
+	revision, replayed, err := handlers.DisableRoute(
 		request.Context(), handler.writer, handler.clock, principal,
 		handlers.DisableRouteCommand{
 			MutationID: strings.TrimSpace(request.Header.Get("Idempotency-Key")), RouteKey: request.PathValue("routeKey"),
-			ExpectedRouteRevision: input.ExpectedRouteRevision, DisabledRouteRevision: input.DisabledRouteRevision,
+			DisabledRouteRevision: input.DisabledRouteRevision, ExpectedRevision: expectedRevision,
 		},
 	)
-	handler.writeMutationResult(response, request, http.StatusOK, map[string]string{"status": "disabled"}, replayed, err)
+	handler.writeVersionedMutationResult(
+		response, request, http.StatusOK, mutationStatusResponse{Status: "disabled", Revision: revision},
+		revision, replayed, err,
+	)
 }
 
 func managementPrincipal(request *http.Request, capability string) (domain.ManagementPrincipal, error) {
@@ -512,14 +550,49 @@ func paginationQuery(request *http.Request) (int, string, error) {
 	return limit, strings.TrimSpace(query.Get("cursor")), nil
 }
 
-func (handler *managementHandler) writeMutationResult(response http.ResponseWriter, request *http.Request, status int, value any, replayed bool, err error) {
+func expectedRevision(request *http.Request, allowZero bool) (int64, error) {
+	values := request.Header.Values("If-Match")
+	if len(values) != 1 {
+		return 0, domain.ErrConfigurationInvalid
+	}
+	raw := strings.TrimSpace(values[0])
+	if len(raw) < 3 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return 0, domain.ErrConfigurationInvalid
+	}
+	token := raw[1 : len(raw)-1]
+	value, err := strconv.ParseInt(token, 10, 64)
+	if err != nil || value < 0 || value == math.MaxInt64 || !allowZero && value == 0 || strconv.FormatInt(value, 10) != token {
+		return 0, domain.ErrConfigurationInvalid
+	}
+	return value, nil
+}
+
+func revisionETag(revision int64) string {
+	return `"` + strconv.FormatInt(revision, 10) + `"`
+}
+
+func (handler *managementHandler) writeVersionedMutationResult(
+	response http.ResponseWriter,
+	request *http.Request,
+	status int,
+	value any,
+	revision int64,
+	replayed bool,
+	err error,
+) {
 	if err != nil {
 		handler.writeConfigurationError(response, request, err)
+		return
+	}
+	if revision < 1 {
+		handler.writeConfigurationError(response, request, domain.ErrConfigurationUnavailable)
 		return
 	}
 	if replayed {
 		response.Header().Set("Idempotency-Replayed", "true")
 	}
+	response.Header().Set("ETag", revisionETag(revision))
+	response.Header().Set("Access-Control-Expose-Headers", "ETag, Idempotency-Replayed")
 	writeJSON(response, status, value)
 }
 

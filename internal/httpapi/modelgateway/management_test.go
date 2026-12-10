@@ -228,6 +228,15 @@ func TestManagementPreflightRequiresExactRouteOriginAndHeaders(t *testing.T) {
 		response.Header().Get("Access-Control-Allow-Credentials") != "" || application.authenticator.calls != 0 {
 		t.Fatalf("preflight status=%d headers=%v", response.Code, response.Header())
 	}
+	routePreflight := httptest.NewRequest(http.MethodOptions, managementBasePath+"/routes", nil)
+	routePreflight.Header.Set("Origin", managementTestOrigin)
+	routePreflight.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	routePreflight.Header.Set("Access-Control-Request-Headers", "authorization, content-type, idempotency-key, if-match")
+	routeResponse := application.serve(routePreflight)
+	if routeResponse.Code != http.StatusNoContent ||
+		routeResponse.Header().Get("Access-Control-Allow-Headers") != "Authorization, Content-Type, Idempotency-Key, If-Match" {
+		t.Fatalf("route preflight status=%d headers=%v", routeResponse.Code, routeResponse.Header())
+	}
 
 	for name, mutate := range map[string]func(*http.Request){
 		"unknown header": func(value *http.Request) {
@@ -340,43 +349,90 @@ func TestManagementAllMutationRoutesReachTypedCapabilities(t *testing.T) {
 		path       string
 		body       string
 		status     int
+		etag       string
 		calls      func(*managementStoreStub) int
 	}{
 		{
 			name: "connection publish", capability: domain.CapabilityConnectionManage, path: managementBasePath + "/connections",
 			body:   `{"connection_key":"primary","connection_revision":"connection-1","provider":"openai","upstream":"https://api.openai.com","credential_secret_id":"secret-a","credential_grant_id":"grant-a","credential_purpose":"native_model_provider","auth_scheme":"bearer"}`,
-			status: http.StatusCreated, calls: func(value *managementStoreStub) int { return value.publishConnectionCalls },
+			status: http.StatusCreated, etag: `"1"`, calls: func(value *managementStoreStub) int { return value.publishConnectionCalls },
 		},
 		{
 			name: "connection revoke", capability: domain.CapabilityConnectionManage, path: managementBasePath + "/connections/primary/revisions/connection-1/revoke",
-			status: http.StatusOK, calls: func(value *managementStoreStub) int { return value.revokeConnectionCalls },
+			status: http.StatusOK, etag: `"2"`, calls: func(value *managementStoreStub) int { return value.revokeConnectionCalls },
 		},
 		{
 			name: "pricing publish", capability: domain.CapabilityPricingManage, path: managementBasePath + "/pricing-revisions",
 			body:   `{"pricing_revision":"pricing-1","currency":"USD","input_provider_micros_per_million":1,"output_provider_micros_per_million":1,"cache_read_provider_micros_per_million":1,"cache_write_provider_micros_per_million":1,"input_credit_units_per_million":1,"output_credit_units_per_million":1,"cache_read_credit_units_per_million":1,"cache_write_credit_units_per_million":1}`,
-			status: http.StatusCreated, calls: func(value *managementStoreStub) int { return value.publishPricingCalls },
+			status: http.StatusCreated, etag: `"1"`, calls: func(value *managementStoreStub) int { return value.publishPricingCalls },
 		},
 		{
 			name: "pricing retire", capability: domain.CapabilityPricingManage, path: managementBasePath + "/pricing-revisions/pricing-1/retire",
-			status: http.StatusOK, calls: func(value *managementStoreStub) int { return value.retirePricingCalls },
+			status: http.StatusOK, etag: `"2"`, calls: func(value *managementStoreStub) int { return value.retirePricingCalls },
 		},
 		{
 			name: "route publish", capability: domain.CapabilityRouteManage, path: managementBasePath + "/routes",
 			body:   `{"route_key":"primary","route_revision":"route-1","connection_key":"provider","connection_revision":"connection-1","pricing_revision":"pricing-1","protocol":"openai_responses","upstream_model":"gpt-5","max_request_bytes":1024,"max_output_tokens":128,"max_requests_per_minute":10,"max_concurrent_invocations":2,"max_invocation_duration_ms":1000}`,
-			status: http.StatusCreated, calls: func(value *managementStoreStub) int { return value.publishRouteCalls },
+			status: http.StatusCreated, etag: `"1"`, calls: func(value *managementStoreStub) int { return value.publishRouteCalls },
 		},
 		{
 			name: "route disable", capability: domain.CapabilityRouteManage, path: managementBasePath + "/routes/primary/disable",
-			body:   `{"expected_route_revision":"route-1","disabled_route_revision":"route-2"}`,
-			status: http.StatusOK, calls: func(value *managementStoreStub) int { return value.disableRouteCalls },
+			body:   `{"disabled_route_revision":"route-2"}`,
+			status: http.StatusOK, etag: `"2"`, calls: func(value *managementStoreStub) int { return value.disableRouteCalls },
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			application := newManagementTestApplication(t, test.capability)
 			response := application.serve(managementRequest(http.MethodPost, test.path, test.body))
-			if response.Code != test.status || test.calls(application.store) != 1 {
-				t.Fatalf("status=%d calls=%d body=%s", response.Code, test.calls(application.store), response.Body.String())
+			if response.Code != test.status || test.calls(application.store) != 1 || response.Header().Get("ETag") != test.etag ||
+				response.Header().Get("Access-Control-Expose-Headers") != "ETag, Idempotency-Replayed" {
+				t.Fatalf("status=%d calls=%d etag=%q headers=%v body=%s", response.Code, test.calls(application.store), response.Header().Get("ETag"), response.Header(), response.Body.String())
+			}
+		})
+	}
+}
+
+func TestManagementVersionPoliciesAndStrongETagParsing(t *testing.T) {
+	expected := map[string]bool{
+		"connection.revoke": true,
+		"pricing.retire":    true,
+		"route.publish":     true,
+		"route.disable":     true,
+	}
+	for _, policy := range managementEndpointPolicyTemplates {
+		if policy.ExpectedVersionRequired != expected[policy.ID] {
+			t.Fatalf("policy %s expectedVersionRequired=%v", policy.ID, policy.ExpectedVersionRequired)
+		}
+	}
+
+	for _, test := range []struct {
+		name      string
+		values    []string
+		allowZero bool
+		want      int64
+		valid     bool
+	}{
+		{name: "create", values: []string{`"0"`}, allowZero: true, want: 0, valid: true},
+		{name: "update", values: []string{`"12"`}, want: 12, valid: true},
+		{name: "weak", values: []string{`W/"12"`}},
+		{name: "unquoted", values: []string{"12"}},
+		{name: "leading zero", values: []string{`"012"`}},
+		{name: "overflow on increment", values: []string{`"9223372036854775807"`}},
+		{name: "zero update", values: []string{`"0"`}},
+		{name: "duplicate", values: []string{`"1"`, `"1"`}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/", nil)
+			for _, value := range test.values {
+				request.Header.Add("If-Match", value)
+			}
+			got, err := expectedRevision(request, test.allowZero)
+			if test.valid && (err != nil || got != test.want) {
+				t.Fatalf("revision=%d error=%v", got, err)
+			}
+			if !test.valid && !errors.Is(err, domain.ErrConfigurationInvalid) {
+				t.Fatalf("revision=%d error=%v", got, err)
 			}
 		})
 	}
@@ -484,6 +540,12 @@ func managementRequest(method, target, body string) *http.Request {
 		if body != "" {
 			request.Header.Set("Content-Type", "application/json")
 		}
+		switch {
+		case target == managementBasePath+"/routes":
+			request.Header.Set("If-Match", `"0"`)
+		case strings.Contains(target, "/revoke"), strings.Contains(target, "/retire"), strings.Contains(target, "/disable"):
+			request.Header.Set("If-Match", `"1"`)
+		}
 	}
 	return request
 }
@@ -566,7 +628,7 @@ func (stub *managementStoreStub) PublishConnectionRevision(_ context.Context, va
 	return false, nil
 }
 
-func (stub *managementStoreStub) RevokeConnectionRevision(context.Context, string, string, string, domain.ConfigurationMutation, time.Time) (bool, error) {
+func (stub *managementStoreStub) RevokeConnectionRevision(context.Context, string, string, string, int64, domain.ConfigurationMutation, time.Time) (bool, error) {
 	stub.revokeConnectionCalls++
 	return false, nil
 }
@@ -576,17 +638,17 @@ func (stub *managementStoreStub) PublishPricingRevision(context.Context, domain.
 	return false, nil
 }
 
-func (stub *managementStoreStub) RetirePricingRevision(context.Context, string, string, domain.ConfigurationMutation, time.Time) (bool, error) {
+func (stub *managementStoreStub) RetirePricingRevision(context.Context, string, string, int64, domain.ConfigurationMutation, time.Time) (bool, error) {
 	stub.retirePricingCalls++
 	return false, nil
 }
 
-func (stub *managementStoreStub) PublishRoute(context.Context, domain.RouteDefinition, string, domain.ConfigurationMutation, time.Time) (bool, error) {
+func (stub *managementStoreStub) PublishRoute(context.Context, domain.RouteDefinition, int64, domain.ConfigurationMutation, time.Time) (bool, error) {
 	stub.publishRouteCalls++
 	return false, nil
 }
 
-func (stub *managementStoreStub) DisableRoute(context.Context, string, string, string, string, domain.ConfigurationMutation, time.Time) (bool, error) {
+func (stub *managementStoreStub) DisableRoute(context.Context, string, string, string, int64, domain.ConfigurationMutation, time.Time) (bool, error) {
 	stub.disableRouteCalls++
 	return false, nil
 }
@@ -635,6 +697,6 @@ func validManagementConnection(tenant, key, revision string) domain.ProviderConn
 	return domain.ProviderConnectionRevision{
 		TenantID: tenant, ConnectionKey: key, ConnectionRevision: revision, Provider: "openai",
 		Upstream: "https://api.openai.com", CredentialSecretID: "secret-a", CredentialGrantID: "grant-a",
-		CredentialPurpose: "native_model_provider", AuthScheme: "bearer", Status: "active",
+		CredentialPurpose: "native_model_provider", AuthScheme: "bearer", Status: "active", Revision: 1,
 	}
 }

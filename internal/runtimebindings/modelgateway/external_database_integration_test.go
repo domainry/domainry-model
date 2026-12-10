@@ -70,15 +70,17 @@ func runExternalConfigurationContract(t *testing.T, host *databasehost.Host) {
 	if _, err := publishConnectionDirect(t, writer, connectionA, "mutation-connection-1", now); err != nil {
 		t.Fatal(err)
 	}
-	pricingA := domain.PricingRevisionRecord{TenantID: "tenant-a", Pricing: configurationPricing("pricing-1"), Status: pricingRevisionPublished}
+	pricingA := domain.PricingRevisionRecord{
+		TenantID: "tenant-a", Pricing: configurationPricing("pricing-1"), Status: pricingRevisionPublished, Revision: 1,
+	}
 	if _, err := publishPricingDirect(t, writer, pricingA, "mutation-pricing-1", now); err != nil {
 		t.Fatal(err)
 	}
 	foreignRoute := configurationRoute("tenant-b", "route-1")
-	if _, err := publishRouteDirect(t, writer, foreignRoute, "", "mutation-route-with-foreign-dependencies", now); !errors.Is(err, domain.ErrConfigurationConflict) {
+	if _, err := publishRouteDirect(t, writer, foreignRoute, 0, "mutation-route-with-foreign-dependencies", now); !errors.Is(err, domain.ErrConfigurationConflict) {
 		t.Fatalf("cross-tenant dependency error=%v", err)
 	}
-	if _, err := publishRouteDirect(t, writer, configurationRoute("tenant-a", "route-1"), "", "mutation-route-1", now); err != nil {
+	if _, err := publishRouteDirect(t, writer, configurationRoute("tenant-a", "route-1"), 0, "mutation-route-1", now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -93,7 +95,7 @@ func runExternalConfigurationContract(t *testing.T, host *databasehost.Host) {
 	if _, err := publishPricingDirect(t, writer, pricingB, "mutation-pricing-1", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := publishRouteDirect(t, writer, foreignRoute, "", "mutation-route-1", now); err != nil {
+	if _, err := publishRouteDirect(t, writer, foreignRoute, 0, "mutation-route-1", now); err != nil {
 		t.Fatal(err)
 	}
 

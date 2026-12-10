@@ -71,11 +71,11 @@ func TestPublishPricingAndRouteDeriveTenantAndFreezePublishedState(t *testing.T)
 	routePrincipal := validManagementPrincipal(domain.CapabilityRouteManage)
 	route, _, err := PublishRoute(
 		t.Context(), capabilities, fixedClock{now: configurationTestTime()}, routePrincipal,
-		validPublishRouteCommand("route-1", ""),
+		validPublishRouteCommand("route-1", 0),
 	)
 	if err != nil || capabilities.routeCalls != 1 || route.TenantID != "tenant-a" || route.Status != "published" ||
-		capabilities.expectedRevision != "" {
-		t.Fatalf("route=%#v calls=%d expected=%q error=%v", route, capabilities.routeCalls, capabilities.expectedRevision, err)
+		route.Revision != 1 || capabilities.expectedRevision != 0 {
+		t.Fatalf("route=%#v calls=%d expected=%d error=%v", route, capabilities.routeCalls, capabilities.expectedRevision, err)
 	}
 }
 
@@ -97,34 +97,37 @@ func TestConfigurationCommandsCannotCarryTenantIdentity(t *testing.T) {
 func TestConfigurationLifecycleActionsDeriveTenantFromPrincipal(t *testing.T) {
 	capabilities := &configurationCapabilityStub{}
 	connectionPrincipal := validManagementPrincipal(domain.CapabilityConnectionManage)
-	replayed, err := RevokeConnection(
+	revision, replayed, err := RevokeConnection(
 		t.Context(), capabilities, fixedClock{now: configurationTestTime()}, connectionPrincipal,
-		RevokeConnectionCommand{MutationID: " mutation-revoke ", ConnectionKey: " provider ", ConnectionRevision: " connection-1 "},
+		RevokeConnectionCommand{
+			MutationID: " mutation-revoke ", ConnectionKey: " provider ", ConnectionRevision: " connection-1 ",
+			ExpectedRevision: 1,
+		},
 	)
-	if err != nil || replayed || capabilities.revokeCalls != 1 || capabilities.tenantID != "tenant-a" ||
+	if err != nil || replayed || revision != 2 || capabilities.revokeCalls != 1 || capabilities.tenantID != "tenant-a" ||
 		capabilities.mutation.Operation != domain.OperationConnectionRevoke {
-		t.Fatalf("revoke replayed=%v calls=%d tenant=%q mutation=%#v error=%v", replayed, capabilities.revokeCalls, capabilities.tenantID, capabilities.mutation, err)
+		t.Fatalf("revoke revision=%d replayed=%v calls=%d tenant=%q mutation=%#v error=%v", revision, replayed, capabilities.revokeCalls, capabilities.tenantID, capabilities.mutation, err)
 	}
 	pricingPrincipal := validManagementPrincipal(domain.CapabilityPricingManage)
-	replayed, err = RetirePricing(
+	revision, replayed, err = RetirePricing(
 		t.Context(), capabilities, fixedClock{now: configurationTestTime()}, pricingPrincipal,
-		RetirePricingCommand{MutationID: " mutation-retire ", PricingRevision: " pricing-1 "},
+		RetirePricingCommand{MutationID: " mutation-retire ", PricingRevision: " pricing-1 ", ExpectedRevision: 1},
 	)
-	if err != nil || replayed || capabilities.retireCalls != 1 || capabilities.tenantID != "tenant-a" ||
+	if err != nil || replayed || revision != 2 || capabilities.retireCalls != 1 || capabilities.tenantID != "tenant-a" ||
 		capabilities.mutation.Operation != domain.OperationPricingRetire {
-		t.Fatalf("retire replayed=%v calls=%d tenant=%q mutation=%#v error=%v", replayed, capabilities.retireCalls, capabilities.tenantID, capabilities.mutation, err)
+		t.Fatalf("retire revision=%d replayed=%v calls=%d tenant=%q mutation=%#v error=%v", revision, replayed, capabilities.retireCalls, capabilities.tenantID, capabilities.mutation, err)
 	}
 	routePrincipal := validManagementPrincipal(domain.CapabilityRouteManage)
-	replayed, err = DisableRoute(
+	revision, replayed, err = DisableRoute(
 		t.Context(), capabilities, fixedClock{now: configurationTestTime()}, routePrincipal,
 		DisableRouteCommand{
-			MutationID: "mutation-disable", RouteKey: "primary", ExpectedRouteRevision: "route-1",
+			MutationID: "mutation-disable", RouteKey: "primary", ExpectedRevision: 1,
 			DisabledRouteRevision: "route-disabled-1",
 		},
 	)
-	if err != nil || replayed || capabilities.disableCalls != 1 || capabilities.expectedRevision != "route-1" ||
+	if err != nil || replayed || revision != 2 || capabilities.disableCalls != 1 || capabilities.expectedRevision != 1 ||
 		capabilities.disabledRevision != "route-disabled-1" || capabilities.mutation.Operation != domain.OperationRouteDisable {
-		t.Fatalf("disable replayed=%v calls=%d expected=%q disabled=%q mutation=%#v error=%v", replayed, capabilities.disableCalls, capabilities.expectedRevision, capabilities.disabledRevision, capabilities.mutation, err)
+		t.Fatalf("disable revision=%d replayed=%v calls=%d expected=%d disabled=%q mutation=%#v error=%v", revision, replayed, capabilities.disableCalls, capabilities.expectedRevision, capabilities.disabledRevision, capabilities.mutation, err)
 	}
 }
 
@@ -141,7 +144,7 @@ type configurationCapabilityStub struct {
 	pricing          domain.PricingRevisionRecord
 	route            domain.RouteDefinition
 	mutation         domain.ConfigurationMutation
-	expectedRevision string
+	expectedRevision int64
 }
 
 func (stub *configurationCapabilityStub) PublishConnectionRevision(
@@ -171,7 +174,7 @@ func (stub *configurationCapabilityStub) PublishPricingRevision(
 func (stub *configurationCapabilityStub) PublishRoute(
 	_ context.Context,
 	route domain.RouteDefinition,
-	expectedRevision string,
+	expectedRevision int64,
 	mutation domain.ConfigurationMutation,
 	_ time.Time,
 ) (bool, error) {
@@ -185,11 +188,13 @@ func (stub *configurationCapabilityStub) PublishRoute(
 func (stub *configurationCapabilityStub) RevokeConnectionRevision(
 	_ context.Context,
 	tenantID, _, _ string,
+	expectedRevision int64,
 	mutation domain.ConfigurationMutation,
 	_ time.Time,
 ) (bool, error) {
 	stub.revokeCalls++
 	stub.tenantID = tenantID
+	stub.expectedRevision = expectedRevision
 	stub.mutation = mutation
 	return false, nil
 }
@@ -197,18 +202,21 @@ func (stub *configurationCapabilityStub) RevokeConnectionRevision(
 func (stub *configurationCapabilityStub) RetirePricingRevision(
 	_ context.Context,
 	tenantID, _ string,
+	expectedRevision int64,
 	mutation domain.ConfigurationMutation,
 	_ time.Time,
 ) (bool, error) {
 	stub.retireCalls++
 	stub.tenantID = tenantID
+	stub.expectedRevision = expectedRevision
 	stub.mutation = mutation
 	return false, nil
 }
 
 func (stub *configurationCapabilityStub) DisableRoute(
 	_ context.Context,
-	tenantID, _, expectedRevision, disabledRevision string,
+	tenantID, _, disabledRevision string,
+	expectedRevision int64,
 	mutation domain.ConfigurationMutation,
 	_ time.Time,
 ) (bool, error) {
@@ -240,9 +248,9 @@ func validPricingSnapshot(revision string) domain.PricingSnapshot {
 	}
 }
 
-func validPublishRouteCommand(revision, expected string) PublishRouteCommand {
+func validPublishRouteCommand(revision string, expected int64) PublishRouteCommand {
 	return PublishRouteCommand{
-		MutationID: "mutation-" + revision, RouteKey: "primary", RouteRevision: revision, ExpectedRouteRevision: expected,
+		MutationID: "mutation-" + revision, RouteKey: "primary", RouteRevision: revision, ExpectedRevision: expected,
 		ConnectionKey: "provider", ConnectionRevision: "connection-1", PricingRevision: "pricing-1",
 		Protocol: domain.ProtocolOpenAIResponses, UpstreamModel: "gpt-5", MaxRequestBytes: 1024 * 1024,
 		MaxOutputTokens: 4096, MaxRequestsPerMinute: 60, MaxConcurrentInvocations: 10,

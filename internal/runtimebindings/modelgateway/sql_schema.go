@@ -23,7 +23,7 @@ const (
 	invocationLimitBucketTable     = "model_invocation_limit_buckets"
 	invocationPermitTable          = "model_invocation_permits"
 	runtimeDPoPReplayTable         = "model_runtime_dpop_replays"
-	baselineChecksum               = "sha256:1d04e00e4b56a1f4cd76cfcce0486995181728a644a4a45ce0822e5df9c2508e"
+	baselineChecksum               = "sha256:9a877ad4c39aa1ce133f734d7ca7034f7d2c05bafc52d38059e739c3436bc88d"
 )
 
 type MigrationApplier interface {
@@ -97,6 +97,7 @@ func ApplyMigrations(ctx context.Context, applier MigrationApplier, database *sq
 				schema.Column("auth_scheme", schema.TextKey(63)).NotNull().ASCIIKey(),
 				schema.Column("auth_header_name", schema.TextKey(200)).NotNull().ASCIIKey(),
 				schema.Column("status", schema.TextKey(32)).NotNull().ASCIIKey(),
+				schema.Column("revision", schema.BigInt()).NotNull(),
 				schema.Column("created_at_ms", schema.BigInt()).NotNull(),
 			).PrimaryKey("tenant_id", "connection_key", "connection_revision"),
 			schema.NewTable(renderer, modelPricingRevisionTable).IfNotExists().Columns(
@@ -112,6 +113,7 @@ func ApplyMigrations(ctx context.Context, applier MigrationApplier, database *sq
 				schema.Column("cache_read_credit_units_per_million", schema.BigInt()).NotNull(),
 				schema.Column("cache_write_credit_units_per_million", schema.BigInt()).NotNull(),
 				schema.Column("status", schema.TextKey(32)).NotNull().ASCIIKey(),
+				schema.Column("revision", schema.BigInt()).NotNull(),
 				schema.Column("created_at_ms", schema.BigInt()).NotNull(),
 			).PrimaryKey("tenant_id", "pricing_revision"),
 			schema.NewTable(renderer, modelRouteTable).IfNotExists().Columns(
@@ -129,6 +131,7 @@ func ApplyMigrations(ctx context.Context, applier MigrationApplier, database *sq
 				schema.Column("max_concurrent_invocations", schema.BigInt()).NotNull(),
 				schema.Column("max_invocation_duration_ms", schema.BigInt()).NotNull(),
 				schema.Column("status", schema.TextKey(32)).NotNull().ASCIIKey(),
+				schema.Column("revision", schema.BigInt()).NotNull(),
 				schema.Column("updated_at_ms", schema.BigInt()).NotNull(),
 			).PrimaryKey("tenant_id", "route_key"),
 			schema.NewTable(renderer, invocationAttemptTable).IfNotExists().Columns(

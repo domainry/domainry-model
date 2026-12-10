@@ -47,7 +47,7 @@ func (reader *SQLConfigurationReader) ListConnectionRevisions(
 		if err := rows.Scan(
 			&item.TenantID, &item.ConnectionKey, &item.ConnectionRevision, &item.Provider, &item.Upstream,
 			&item.CredentialSecretID, &item.CredentialGrantID, &item.CredentialPurpose,
-			&item.AuthScheme, &item.AuthHeaderName, &item.Status,
+			&item.AuthScheme, &item.AuthHeaderName, &item.Status, &item.Revision,
 		); err != nil {
 			return nil, domain.ErrConfigurationUnavailable
 		}
@@ -90,7 +90,7 @@ func (reader *SQLConfigurationReader) ListPricingRevisions(
 			&item.Pricing.CacheReadProviderMicrosPerMillion, &item.Pricing.CacheWriteProviderMicrosPerMillion,
 			&item.Pricing.InputCreditUnitsPerMillion, &item.Pricing.OutputCreditUnitsPerMillion,
 			&item.Pricing.CacheReadCreditUnitsPerMillion, &item.Pricing.CacheWriteCreditUnitsPerMillion,
-			&item.Status,
+			&item.Status, &item.Revision,
 		); err != nil {
 			return nil, domain.ErrConfigurationUnavailable
 		}
@@ -132,7 +132,7 @@ func (reader *SQLConfigurationReader) ListRoutes(
 			&item.TenantID, &item.RouteKey, &item.RouteRevision, &item.ConnectionKey,
 			&item.ConnectionRevision, &item.PricingRevision, &protocol, &item.UpstreamModel,
 			&item.MaxRequestBytes, &item.MaxOutputTokens, &item.MaxRequestsPerMinute,
-			&item.MaxConcurrentInvocations, &item.MaxInvocationDurationMillis, &item.Status,
+			&item.MaxConcurrentInvocations, &item.MaxInvocationDurationMillis, &item.Status, &item.Revision,
 		); err != nil {
 			return nil, domain.ErrConfigurationUnavailable
 		}
@@ -209,7 +209,7 @@ func buildConnectionRevisionListQuery(
 		Columns(
 			"tenant_id", "connection_key", "connection_revision", "provider", "upstream_origin",
 			"credential_secret_id", "credential_grant_id", "credential_purpose", "auth_scheme",
-			"auth_header_name", "status",
+			"auth_header_name", "status", "revision",
 		).
 		Where(query.And(predicates...)).
 		OrderBy(query.Ascending("connection_key"), query.Ascending("connection_revision")).
@@ -233,7 +233,7 @@ func buildPricingRevisionListQuery(
 			"output_provider_micros_per_million", "cache_read_provider_micros_per_million",
 			"cache_write_provider_micros_per_million", "input_credit_units_per_million",
 			"output_credit_units_per_million", "cache_read_credit_units_per_million",
-			"cache_write_credit_units_per_million", "status",
+			"cache_write_credit_units_per_million", "status", "revision",
 		).
 		Where(query.And(predicates...)).
 		OrderBy(query.Ascending("pricing_revision")).
@@ -255,7 +255,7 @@ func buildRouteListQuery(
 		Columns(
 			"tenant_id", "route_key", "route_revision", "connection_key", "connection_revision",
 			"pricing_revision", "protocol", "upstream_model", "max_request_bytes", "max_output_tokens",
-			"max_requests_per_minute", "max_concurrent_invocations", "max_invocation_duration_ms", "status",
+			"max_requests_per_minute", "max_concurrent_invocations", "max_invocation_duration_ms", "status", "revision",
 		).
 		Where(query.And(predicates...)).
 		OrderBy(query.Ascending("route_key")).

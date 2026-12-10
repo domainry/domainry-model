@@ -25,6 +25,7 @@ type connectionResponse struct {
 	AuthScheme         string `json:"auth_scheme"`
 	AuthHeaderName     string `json:"auth_header_name,omitempty"`
 	Status             string `json:"status"`
+	Revision           int64  `json:"revision"`
 }
 
 type pricingRequest struct {
@@ -42,13 +43,13 @@ type pricingRequest struct {
 
 type pricingResponse struct {
 	pricingRequest
-	Status string `json:"status"`
+	Status   string `json:"status"`
+	Revision int64  `json:"revision"`
 }
 
 type publishRouteRequest struct {
 	RouteKey                    string          `json:"route_key"`
 	RouteRevision               string          `json:"route_revision"`
-	ExpectedRouteRevision       string          `json:"expected_route_revision,omitempty"`
 	ConnectionKey               string          `json:"connection_key"`
 	ConnectionRevision          string          `json:"connection_revision"`
 	PricingRevision             string          `json:"pricing_revision"`
@@ -62,13 +63,18 @@ type publishRouteRequest struct {
 }
 
 type disableRouteRequest struct {
-	ExpectedRouteRevision string `json:"expected_route_revision"`
 	DisabledRouteRevision string `json:"disabled_route_revision"`
 }
 
 type routeResponse struct {
 	publishRouteRequest
-	Status string `json:"status"`
+	Status   string `json:"status"`
+	Revision int64  `json:"revision"`
+}
+
+type mutationStatusResponse struct {
+	Status   string `json:"status"`
+	Revision int64  `json:"revision"`
 }
 
 type catalogRouteResponse struct {
@@ -90,6 +96,7 @@ func connectionDTO(value domain.ProviderConnectionRevision) connectionResponse {
 		Provider: value.Provider, Upstream: value.Upstream, CredentialSecretID: value.CredentialSecretID,
 		CredentialGrantID: value.CredentialGrantID, CredentialPurpose: value.CredentialPurpose,
 		AuthScheme: value.AuthScheme, AuthHeaderName: value.AuthHeaderName, Status: value.Status,
+		Revision: value.Revision,
 	}
 }
 
@@ -105,7 +112,7 @@ func pricingDTO(value domain.PricingRevisionRecord) pricingResponse {
 		OutputCreditUnitsPerMillion:        pricing.OutputCreditUnitsPerMillion,
 		CacheReadCreditUnitsPerMillion:     pricing.CacheReadCreditUnitsPerMillion,
 		CacheWriteCreditUnitsPerMillion:    pricing.CacheWriteCreditUnitsPerMillion,
-	}, Status: value.Status}
+	}, Status: value.Status, Revision: value.Revision}
 }
 
 func routeDTO(value domain.RouteDefinition) routeResponse {
@@ -117,7 +124,7 @@ func routeDTO(value domain.RouteDefinition) routeResponse {
 		MaxRequestsPerMinute:        value.MaxRequestsPerMinute,
 		MaxConcurrentInvocations:    value.MaxConcurrentInvocations,
 		MaxInvocationDurationMillis: value.MaxInvocationDurationMillis,
-	}, Status: value.Status}
+	}, Status: value.Status, Revision: value.Revision}
 }
 
 func catalogRouteDTO(value domain.CatalogRoute) catalogRouteResponse {

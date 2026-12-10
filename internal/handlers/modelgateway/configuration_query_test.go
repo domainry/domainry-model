@@ -13,7 +13,7 @@ func TestConfigurationQueriesDeriveTenantAndRequireExactCapability(t *testing.T)
 	secondConnection.ConnectionKey = "provider-b"
 	secondConnection.ConnectionRevision = "connection-2"
 	secondPricing := domain.PricingRevisionRecord{
-		TenantID: "tenant-a", Pricing: validPricingSnapshot("pricing-2"), Status: "published",
+		TenantID: "tenant-a", Pricing: validPricingSnapshot("pricing-2"), Status: "published", Revision: 1,
 	}
 	secondRoute := validConfigurationQueryRoute("tenant-a")
 	secondRoute.RouteKey = "secondary"
@@ -21,7 +21,7 @@ func TestConfigurationQueriesDeriveTenantAndRequireExactCapability(t *testing.T)
 	stub := &configurationQueryStub{
 		connections: []domain.ProviderConnectionRevision{validConfigurationQueryConnection("tenant-a"), secondConnection},
 		pricing: []domain.PricingRevisionRecord{{
-			TenantID: "tenant-a", Pricing: validPricingSnapshot("pricing-1"), Status: "retired",
+			TenantID: "tenant-a", Pricing: validPricingSnapshot("pricing-1"), Status: "retired", Revision: 2,
 		}, secondPricing},
 		routes: []domain.RouteDefinition{validConfigurationQueryRoute("tenant-a"), secondRoute},
 	}
@@ -106,7 +106,7 @@ func TestConfigurationQueriesRejectCrossTenantBindingResults(t *testing.T) {
 	stub := &configurationQueryStub{
 		connections: []domain.ProviderConnectionRevision{validConfigurationQueryConnection("tenant-b")},
 		pricing: []domain.PricingRevisionRecord{{
-			TenantID: "tenant-b", Pricing: validPricingSnapshot("pricing-1"), Status: "published",
+			TenantID: "tenant-b", Pricing: validPricingSnapshot("pricing-1"), Status: "published", Revision: 1,
 		}},
 		routes: []domain.RouteDefinition{validConfigurationQueryRoute("tenant-b")},
 	}
@@ -199,7 +199,7 @@ func validConfigurationQueryConnection(tenantID string) domain.ProviderConnectio
 	return domain.ProviderConnectionRevision{
 		TenantID: tenantID, ConnectionKey: "provider", ConnectionRevision: "connection-1", Provider: "openai",
 		Upstream: "https://api.openai.com", CredentialSecretID: "secret-a", CredentialGrantID: "grant-a",
-		CredentialPurpose: "native_model_provider", AuthScheme: "bearer", Status: "active",
+		CredentialPurpose: "native_model_provider", AuthScheme: "bearer", Status: "active", Revision: 1,
 	}
 }
 
@@ -208,6 +208,6 @@ func validConfigurationQueryRoute(tenantID string) domain.RouteDefinition {
 		TenantID: tenantID, RouteKey: "primary", RouteRevision: "route-disabled-1", ConnectionKey: "provider",
 		ConnectionRevision: "connection-1", PricingRevision: "pricing-1", Protocol: domain.ProtocolOpenAIResponses,
 		UpstreamModel: "gpt-5", MaxRequestBytes: 1024, MaxOutputTokens: 128, MaxRequestsPerMinute: 60,
-		MaxConcurrentInvocations: 10, MaxInvocationDurationMillis: 60_000, Status: "disabled",
+		MaxConcurrentInvocations: 10, MaxInvocationDurationMillis: 60_000, Status: "disabled", Revision: 2,
 	}
 }

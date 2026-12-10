@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -107,20 +108,28 @@ func NewPricingConfigurationMutation(
 func NewPricingRetireMutation(
 	principal ManagementPrincipal,
 	mutationID, pricingRevision string,
+	expectedRevision int64,
 ) (ConfigurationMutation, error) {
+	if expectedRevision < 1 || expectedRevision == math.MaxInt64 {
+		return ConfigurationMutation{}, ErrConfigurationInvalid
+	}
 	return newConfigurationMutation(
 		principal, CapabilityPricingManage, OperationPricingRetire, mutationID,
-		PricingRetireFingerprint(principal.TenantID, pricingRevision),
+		PricingRetireFingerprint(principal.TenantID, pricingRevision, expectedRevision),
 	)
 }
 
 func NewConnectionRevokeMutation(
 	principal ManagementPrincipal,
 	mutationID, connectionKey, connectionRevision string,
+	expectedRevision int64,
 ) (ConfigurationMutation, error) {
+	if expectedRevision < 1 || expectedRevision == math.MaxInt64 {
+		return ConfigurationMutation{}, ErrConfigurationInvalid
+	}
 	return newConfigurationMutation(
 		principal, CapabilityConnectionManage, OperationConnectionRevoke, mutationID,
-		ConnectionRevokeFingerprint(principal.TenantID, connectionKey, connectionRevision),
+		ConnectionRevokeFingerprint(principal.TenantID, connectionKey, connectionRevision, expectedRevision),
 	)
 }
 
@@ -128,8 +137,11 @@ func NewRouteConfigurationMutation(
 	principal ManagementPrincipal,
 	mutationID string,
 	route RouteDefinition,
-	expectedRevision string,
+	expectedRevision int64,
 ) (ConfigurationMutation, error) {
+	if expectedRevision < 0 || expectedRevision == math.MaxInt64 || route.Revision != expectedRevision+1 {
+		return ConfigurationMutation{}, ErrConfigurationInvalid
+	}
 	return newConfigurationMutation(
 		principal, CapabilityRouteManage, OperationRoutePublish, mutationID,
 		RouteConfigurationFingerprint(route, expectedRevision),
@@ -138,11 +150,15 @@ func NewRouteConfigurationMutation(
 
 func NewRouteDisableMutation(
 	principal ManagementPrincipal,
-	mutationID, routeKey, expectedRevision, disabledRevision string,
+	mutationID, routeKey, disabledRouteRevision string,
+	expectedRevision int64,
 ) (ConfigurationMutation, error) {
+	if expectedRevision < 1 || expectedRevision == math.MaxInt64 {
+		return ConfigurationMutation{}, ErrConfigurationInvalid
+	}
 	return newConfigurationMutation(
 		principal, CapabilityRouteManage, OperationRouteDisable, mutationID,
-		RouteDisableFingerprint(principal.TenantID, routeKey, expectedRevision, disabledRevision),
+		RouteDisableFingerprint(principal.TenantID, routeKey, disabledRouteRevision, expectedRevision),
 	)
 }
 
@@ -185,6 +201,7 @@ func ConnectionConfigurationFingerprint(connection ProviderConnectionRevision) s
 		connection.ConnectionRevision, connection.Provider, connection.Upstream,
 		connection.CredentialSecretID, connection.CredentialGrantID, connection.CredentialPurpose,
 		connection.AuthScheme, connection.AuthHeaderName, connection.Status,
+		strconv.FormatInt(connection.Revision, 10),
 	)
 }
 
@@ -200,22 +217,27 @@ func PricingConfigurationFingerprint(pricing PricingRevisionRecord) string {
 		strconv.FormatInt(value.OutputCreditUnitsPerMillion, 10),
 		strconv.FormatInt(value.CacheReadCreditUnitsPerMillion, 10),
 		strconv.FormatInt(value.CacheWriteCreditUnitsPerMillion, 10), pricing.Status,
+		strconv.FormatInt(pricing.Revision, 10),
 	)
 }
 
-func ConnectionRevokeFingerprint(tenantID, connectionKey, connectionRevision string) string {
+func ConnectionRevokeFingerprint(tenantID, connectionKey, connectionRevision string, expectedRevision int64) string {
 	return ConfigurationFingerprint(
 		OperationConnectionRevoke, tenantID, connectionKey, connectionRevision,
+		strconv.FormatInt(expectedRevision, 10),
 	)
 }
 
-func PricingRetireFingerprint(tenantID, pricingRevision string) string {
-	return ConfigurationFingerprint(OperationPricingRetire, tenantID, pricingRevision)
+func PricingRetireFingerprint(tenantID, pricingRevision string, expectedRevision int64) string {
+	return ConfigurationFingerprint(
+		OperationPricingRetire, tenantID, pricingRevision, strconv.FormatInt(expectedRevision, 10),
+	)
 }
 
-func RouteConfigurationFingerprint(route RouteDefinition, expectedRevision string) string {
+func RouteConfigurationFingerprint(route RouteDefinition, expectedRevision int64) string {
 	return ConfigurationFingerprint(
-		OperationRoutePublish, route.TenantID, route.RouteKey, route.RouteRevision, expectedRevision,
+		OperationRoutePublish, route.TenantID, route.RouteKey, route.RouteRevision,
+		strconv.FormatInt(expectedRevision, 10), strconv.FormatInt(route.Revision, 10),
 		route.ConnectionKey, route.ConnectionRevision, route.PricingRevision, string(route.Protocol),
 		route.UpstreamModel, strconv.FormatInt(route.MaxRequestBytes, 10),
 		strconv.FormatInt(route.MaxOutputTokens, 10), strconv.FormatInt(route.MaxRequestsPerMinute, 10),
@@ -224,9 +246,9 @@ func RouteConfigurationFingerprint(route RouteDefinition, expectedRevision strin
 	)
 }
 
-func RouteDisableFingerprint(tenantID, routeKey, expectedRevision, disabledRevision string) string {
+func RouteDisableFingerprint(tenantID, routeKey, disabledRouteRevision string, expectedRevision int64) string {
 	return ConfigurationFingerprint(
-		OperationRouteDisable, tenantID, routeKey, expectedRevision, disabledRevision,
+		OperationRouteDisable, tenantID, routeKey, disabledRouteRevision, strconv.FormatInt(expectedRevision, 10),
 	)
 }
 
@@ -311,6 +333,7 @@ type ProviderConnectionRevision struct {
 	AuthScheme         string
 	AuthHeaderName     string
 	Status             string
+	Revision           int64
 }
 
 func (connection ProviderConnectionRevision) Validate() error {
@@ -323,7 +346,7 @@ func (connection ProviderConnectionRevision) Validate() error {
 			return ErrConfigurationInvalid
 		}
 	}
-	if !safeValue(connection.Upstream, 2048) || !ValidConfigurationIdentifier(connection.Provider) ||
+	if !safeValue(connection.Upstream, 2048) || !ValidConfigurationIdentifier(connection.Provider) || connection.Revision < 1 ||
 		connection.Status != providerConnectionActiveStatus && connection.Status != providerConnectionRevokedStatus ||
 		connection.CredentialPurpose != "native_model_provider" {
 		return ErrConfigurationInvalid
@@ -347,12 +370,13 @@ type PricingRevisionRecord struct {
 	TenantID string
 	Pricing  PricingSnapshot
 	Status   string
+	Revision int64
 }
 
 func (pricing PricingRevisionRecord) Validate() error {
 	if !ValidConfigurationIdentifier(pricing.TenantID) ||
 		!ValidConfigurationIdentifier(pricing.Pricing.PricingRevision) ||
-		pricing.Status != pricingRevisionPublishedStatus && pricing.Status != pricingRevisionRetiredStatus ||
+		pricing.Status != pricingRevisionPublishedStatus && pricing.Status != pricingRevisionRetiredStatus || pricing.Revision < 1 ||
 		pricing.Pricing.Validate() != nil {
 		return ErrConfigurationInvalid
 	}
@@ -374,6 +398,7 @@ type RouteDefinition struct {
 	MaxConcurrentInvocations    int64
 	MaxInvocationDurationMillis int64
 	Status                      string
+	Revision                    int64
 }
 
 type CatalogRoute struct {
@@ -405,7 +430,7 @@ func (route RouteDefinition) Validate() error {
 			return ErrConfigurationInvalid
 		}
 	}
-	if !ValidProviderModelIdentifier(route.UpstreamModel) ||
+	if !ValidProviderModelIdentifier(route.UpstreamModel) || route.Revision < 1 ||
 		route.Status != modelRoutePublishedStatus && route.Status != modelRouteDisabledStatus ||
 		!route.Protocol.Valid() || route.MaxRequestBytes < 1 || route.MaxRequestBytes > MaximumRequestBytes ||
 		route.MaxOutputTokens < 1 || (InvocationLimits{

@@ -70,10 +70,20 @@ func managementPolicy(id, method, path, capability string, bodyLimit int64) Endp
 			CORS:                   protocol.ManagementCORSPolicy{Mode: protocol.ManagementCORSExactOrigins, RequireOrigin: write},
 			CSRF:                   protocol.ManagementCSRFNotApplicableBearerOnly,
 			AllowedQueryParameters: allowedQueries, Body: body, Idempotency: idempotency,
-			RateLimit: protocol.ManagementRateLimitPolicy{MaximumRequests: uint64(rateLimit), WindowSeconds: 60},
-			Audit:     protocol.ManagementAuditPolicy{SuccessEvent: id + ".succeeded", RejectionEvent: "model.management.rejected"},
+			ExpectedVersionRequired: expectedVersionRequired(id),
+			RateLimit:               protocol.ManagementRateLimitPolicy{MaximumRequests: uint64(rateLimit), WindowSeconds: 60},
+			Audit:                   protocol.ManagementAuditPolicy{SuccessEvent: id + ".succeeded", RejectionEvent: "model.management.rejected"},
 		},
 		Capability: capability, RateLimitScope: domain.ManagementRateLimitScopeTenantUserEndpoint,
+	}
+}
+
+func expectedVersionRequired(id string) bool {
+	switch id {
+	case "connection.revoke", "pricing.retire", "route.publish", "route.disable":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -116,7 +126,6 @@ func managementFields(id string) []protocol.ManagementFieldPolicy {
 		return []protocol.ManagementFieldPolicy{
 			field("/route_key", protocol.ManagementContentOpaqueID, true, 191),
 			field("/route_revision", protocol.ManagementContentOpaqueID, true, 191),
-			field("/expected_route_revision", protocol.ManagementContentOpaqueID, false, 191),
 			field("/connection_key", protocol.ManagementContentOpaqueID, true, 191),
 			field("/connection_revision", protocol.ManagementContentOpaqueID, true, 191),
 			field("/pricing_revision", protocol.ManagementContentOpaqueID, true, 200),
@@ -125,7 +134,6 @@ func managementFields(id string) []protocol.ManagementFieldPolicy {
 		}
 	case "route.disable":
 		return []protocol.ManagementFieldPolicy{
-			field("/expected_route_revision", protocol.ManagementContentOpaqueID, true, 191),
 			field("/disabled_route_revision", protocol.ManagementContentOpaqueID, true, 191),
 		}
 	default:

@@ -39,7 +39,7 @@ func TestSQLConfigurationWriterPublishesResolvesAndCASUpdatesRoute(t *testing.T)
 		t.Fatalf("pricing replayed=%v error=%v", replayed, err)
 	}
 	routePrincipal := configurationPrincipal("tenant-a", domain.CapabilityRouteManage)
-	routeCommand := configurationRouteCommand("route-1", "")
+	routeCommand := configurationRouteCommand("route-1", 0)
 	_, replayed, err = handlers.PublishRoute(t.Context(), writer, clock, routePrincipal, routeCommand)
 	if err != nil || replayed {
 		t.Fatalf("route replayed=%v error=%v", replayed, err)
@@ -50,7 +50,7 @@ func TestSQLConfigurationWriterPublishesResolvesAndCASUpdatesRoute(t *testing.T)
 		t.Fatalf("decision=%#v error=%v", decision, err)
 	}
 
-	updated := configurationRouteCommand("route-2", "route-1")
+	updated := configurationRouteCommand("route-2", 1)
 	updated.MaxOutputTokens = 8192
 	_, replayed, err = handlers.PublishRoute(t.Context(), writer, clock, routePrincipal, updated)
 	if err != nil || replayed {
@@ -72,7 +72,7 @@ func TestSQLConfigurationWriterPublishesResolvesAndCASUpdatesRoute(t *testing.T)
 	if err != nil || decision.RouteRevision != "route-2" {
 		t.Fatalf("old replay changed current route: decision=%#v error=%v", decision, err)
 	}
-	stale := configurationRouteCommand("route-3", "route-1")
+	stale := configurationRouteCommand("route-3", 1)
 	_, _, err = handlers.PublishRoute(t.Context(), writer, clock, routePrincipal, stale)
 	if !errors.Is(err, domain.ErrConfigurationConflict) {
 		t.Fatalf("stale CAS error=%v", err)
@@ -112,18 +112,24 @@ func TestSQLConfigurationWriterKeepsConnectionAndPricingRevisionsImmutable(t *te
 	if replayed, err := publishConnectionDirect(t, writer, connection, "mutation-connection-1", now); err != nil || replayed {
 		t.Fatalf("connection replayed=%v error=%v", replayed, err)
 	}
+	if _, err := publishConnectionDirect(t, writer, connection, "mutation-connection-2", now); !errors.Is(err, domain.ErrConfigurationConflict) {
+		t.Fatalf("connection accepted a different idempotency key for an existing resource: %v", err)
+	}
 	changedConnection := connection
 	changedConnection.CredentialSecretID = "different-secret"
-	if _, err := publishConnectionDirect(t, writer, changedConnection, "mutation-connection-2", now); !errors.Is(err, domain.ErrConfigurationConflict) {
+	if _, err := publishConnectionDirect(t, writer, changedConnection, "mutation-connection-3", now); !errors.Is(err, domain.ErrConfigurationConflict) {
 		t.Fatalf("mutable connection revision error=%v", err)
 	}
-	pricing := domain.PricingRevisionRecord{TenantID: "tenant-a", Pricing: configurationPricing("pricing-1"), Status: "published"}
+	pricing := domain.PricingRevisionRecord{TenantID: "tenant-a", Pricing: configurationPricing("pricing-1"), Status: "published", Revision: 1}
 	if replayed, err := publishPricingDirect(t, writer, pricing, "mutation-pricing-1", now); err != nil || replayed {
 		t.Fatalf("pricing replayed=%v error=%v", replayed, err)
 	}
+	if _, err := publishPricingDirect(t, writer, pricing, "mutation-pricing-2", now); !errors.Is(err, domain.ErrConfigurationConflict) {
+		t.Fatalf("pricing accepted a different idempotency key for an existing resource: %v", err)
+	}
 	changedPricing := pricing
 	changedPricing.Pricing.OutputCreditUnitsPerMillion++
-	if _, err := publishPricingDirect(t, writer, changedPricing, "mutation-pricing-2", now); !errors.Is(err, domain.ErrConfigurationConflict) {
+	if _, err := publishPricingDirect(t, writer, changedPricing, "mutation-pricing-3", now); !errors.Is(err, domain.ErrConfigurationConflict) {
 		t.Fatalf("mutable pricing revision error=%v", err)
 	}
 }
@@ -217,12 +223,12 @@ func TestSQLConfigurationWriterRejectsCrossTenantDependenciesAndPrivateUpstream(
 	if _, err := publishConnectionDirect(t, writer, connection, "mutation-connection-1", now); err != nil {
 		t.Fatal(err)
 	}
-	pricing := domain.PricingRevisionRecord{TenantID: "tenant-a", Pricing: configurationPricing("pricing-1"), Status: "published"}
+	pricing := domain.PricingRevisionRecord{TenantID: "tenant-a", Pricing: configurationPricing("pricing-1"), Status: "published", Revision: 1}
 	if _, err := publishPricingDirect(t, writer, pricing, "mutation-pricing-1", now); err != nil {
 		t.Fatal(err)
 	}
 	foreignRoute := configurationRoute("tenant-b", "route-1")
-	if _, err := publishRouteDirect(t, writer, foreignRoute, "", "mutation-route-foreign", now); !errors.Is(err, domain.ErrConfigurationConflict) {
+	if _, err := publishRouteDirect(t, writer, foreignRoute, 0, "mutation-route-foreign", now); !errors.Is(err, domain.ErrConfigurationConflict) {
 		t.Fatalf("cross-tenant dependency error=%v", err)
 	}
 	privateConnection := configurationConnection("tenant-b")
@@ -242,22 +248,22 @@ func TestSQLConfigurationWriterRequiresExpectedRevisionForExistingRoute(t *testi
 	if _, err := publishConnectionDirect(t, writer, configurationConnection("tenant-a"), "mutation-connection-1", now); err != nil {
 		t.Fatal(err)
 	}
-	pricing := domain.PricingRevisionRecord{TenantID: "tenant-a", Pricing: configurationPricing("pricing-1"), Status: "published"}
+	pricing := domain.PricingRevisionRecord{TenantID: "tenant-a", Pricing: configurationPricing("pricing-1"), Status: "published", Revision: 1}
 	if _, err := publishPricingDirect(t, writer, pricing, "mutation-pricing-1", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := publishRouteDirect(t, writer, configurationRoute("tenant-a", "route-1"), "", "mutation-route-1", now); err != nil {
+	if _, err := publishRouteDirect(t, writer, configurationRoute("tenant-a", "route-1"), 0, "mutation-route-1", now); err != nil {
 		t.Fatal(err)
 	}
 	changed := configurationRoute("tenant-a", "route-2")
-	if _, err := publishRouteDirect(t, writer, changed, "", "mutation-route-2", now); !errors.Is(err, domain.ErrConfigurationConflict) {
+	if _, err := publishRouteDirect(t, writer, changed, 0, "mutation-route-2", now); !errors.Is(err, domain.ErrConfigurationConflict) {
 		t.Fatalf("missing expected revision error=%v", err)
 	}
-	if _, err := publishRouteDirect(t, writer, changed, "route-2", "mutation-route-3", now); !errors.Is(err, domain.ErrConfigurationConflict) {
+	if _, err := publishRouteDirect(t, writer, changed, 2, "mutation-route-3", now); !errors.Is(err, domain.ErrConfigurationConflict) {
 		t.Fatalf("self expected revision error=%v", err)
 	}
 	exactCurrent := configurationRoute("tenant-a", "route-1")
-	if _, err := publishRouteDirect(t, writer, exactCurrent, "stale-revision", "mutation-route-4", now); !errors.Is(err, domain.ErrConfigurationConflict) {
+	if _, err := publishRouteDirect(t, writer, exactCurrent, 2, "mutation-route-4", now); !errors.Is(err, domain.ErrConfigurationConflict) {
 		t.Fatalf("exact content bypassed stale expected revision: %v", err)
 	}
 }
@@ -294,11 +300,11 @@ func TestSQLConfigurationWriterAllowsOnlyOneConcurrentCASWinner(t *testing.T) {
 	if _, err := publishConnectionDirect(t, writer, configurationConnection("tenant-a"), "mutation-connection-1", now); err != nil {
 		t.Fatal(err)
 	}
-	pricing := domain.PricingRevisionRecord{TenantID: "tenant-a", Pricing: configurationPricing("pricing-1"), Status: "published"}
+	pricing := domain.PricingRevisionRecord{TenantID: "tenant-a", Pricing: configurationPricing("pricing-1"), Status: "published", Revision: 1}
 	if _, err := publishPricingDirect(t, writer, pricing, "mutation-pricing-1", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := publishRouteDirect(t, writer, configurationRoute("tenant-a", "route-1"), "", "mutation-route-1", now); err != nil {
+	if _, err := publishRouteDirect(t, writer, configurationRoute("tenant-a", "route-1"), 0, "mutation-route-1", now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -309,7 +315,7 @@ func TestSQLConfigurationWriterAllowsOnlyOneConcurrentCASWinner(t *testing.T) {
 		go func(revision string) {
 			defer wait.Done()
 			candidate := configurationRoute("tenant-a", revision)
-			_, publishErr := publishRouteDirect(t, writer, candidate, "route-1", "mutation-"+revision, now)
+			_, publishErr := publishRouteDirect(t, writer, candidate, 1, "mutation-"+revision, now)
 			results <- publishErr
 		}(revision)
 	}
@@ -350,25 +356,30 @@ func TestSQLConfigurationWriterRevokesConnectionAndCannotReactivateSameRevision(
 		t.Fatal(err)
 	}
 	routePrincipal := configurationPrincipal("tenant-a", domain.CapabilityRouteManage)
-	if _, _, err := handlers.PublishRoute(t.Context(), writer, clock, routePrincipal, configurationRouteCommand("route-1", "")); err != nil {
+	if _, _, err := handlers.PublishRoute(t.Context(), writer, clock, routePrincipal, configurationRouteCommand("route-1", 0)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := resolver.Resolve(t.Context(), validRoutePrincipal("tenant-a"), "primary", "route-1"); err != nil {
 		t.Fatal(err)
 	}
 	revoke := handlers.RevokeConnectionCommand{
-		MutationID: "mutation-revoke-1", ConnectionKey: "provider", ConnectionRevision: "connection-1",
+		MutationID: "mutation-revoke-1", ConnectionKey: "provider", ConnectionRevision: "connection-1", ExpectedRevision: 1,
 	}
-	replayed, err := handlers.RevokeConnection(t.Context(), writer, clock, connectionPrincipal, revoke)
-	if err != nil || replayed {
-		t.Fatalf("revoke replayed=%v error=%v", replayed, err)
+	revision, replayed, err := handlers.RevokeConnection(t.Context(), writer, clock, connectionPrincipal, revoke)
+	if err != nil || replayed || revision != 2 {
+		t.Fatalf("revoke revision=%d replayed=%v error=%v", revision, replayed, err)
 	}
 	if _, err := resolver.Resolve(t.Context(), validRoutePrincipal("tenant-a"), "primary", "route-1"); !errors.Is(err, domain.ErrRouteUnavailable) {
 		t.Fatalf("revoked connection remained routable: %v", err)
 	}
-	replayed, err = handlers.RevokeConnection(t.Context(), writer, clock, connectionPrincipal, revoke)
-	if err != nil || !replayed {
-		t.Fatalf("revoke replay replayed=%v error=%v", replayed, err)
+	revision, replayed, err = handlers.RevokeConnection(t.Context(), writer, clock, connectionPrincipal, revoke)
+	if err != nil || !replayed || revision != 2 {
+		t.Fatalf("revoke replay revision=%d replayed=%v error=%v", revision, replayed, err)
+	}
+	staleRevoke := revoke
+	staleRevoke.MutationID = "mutation-revoke-stale"
+	if _, _, err := handlers.RevokeConnection(t.Context(), writer, clock, connectionPrincipal, staleRevoke); !errors.Is(err, domain.ErrConfigurationConflict) {
+		t.Fatalf("stale revoke error=%v", err)
 	}
 	republish := validConnectionCommand()
 	republish.MutationID = "mutation-republish"
@@ -378,7 +389,7 @@ func TestSQLConfigurationWriterRevokesConnectionAndCannotReactivateSameRevision(
 	foreignPrincipal := configurationPrincipal("tenant-b", domain.CapabilityConnectionManage)
 	foreignRevoke := revoke
 	foreignRevoke.MutationID = "mutation-foreign-revoke"
-	if _, err := handlers.RevokeConnection(t.Context(), writer, clock, foreignPrincipal, foreignRevoke); !errors.Is(err, domain.ErrConfigurationConflict) {
+	if _, _, err := handlers.RevokeConnection(t.Context(), writer, clock, foreignPrincipal, foreignRevoke); !errors.Is(err, domain.ErrConfigurationConflict) {
 		t.Fatalf("cross-tenant revoke error=%v", err)
 	}
 }
@@ -402,31 +413,31 @@ func TestSQLConfigurationWriterDisablesAndExplicitlyReenablesRouteWithCAS(t *tes
 		t.Fatal(err)
 	}
 	principal := configurationPrincipal("tenant-a", domain.CapabilityRouteManage)
-	if _, _, err := handlers.PublishRoute(t.Context(), writer, clock, principal, configurationRouteCommand("route-1", "")); err != nil {
+	if _, _, err := handlers.PublishRoute(t.Context(), writer, clock, principal, configurationRouteCommand("route-1", 0)); err != nil {
 		t.Fatal(err)
 	}
 	disable := handlers.DisableRouteCommand{
-		MutationID: "mutation-disable-1", RouteKey: "primary", ExpectedRouteRevision: "route-1",
+		MutationID: "mutation-disable-1", RouteKey: "primary", ExpectedRevision: 1,
 		DisabledRouteRevision: "route-disabled-1",
 	}
-	replayed, err := handlers.DisableRoute(t.Context(), writer, clock, principal, disable)
-	if err != nil || replayed {
-		t.Fatalf("disable replayed=%v error=%v", replayed, err)
+	revision, replayed, err := handlers.DisableRoute(t.Context(), writer, clock, principal, disable)
+	if err != nil || replayed || revision != 2 {
+		t.Fatalf("disable revision=%d replayed=%v error=%v", revision, replayed, err)
 	}
 	if _, err := resolver.Resolve(t.Context(), validRoutePrincipal("tenant-a"), "primary", "route-disabled-1"); !errors.Is(err, domain.ErrRouteUnavailable) {
 		t.Fatalf("disabled route remained routable: %v", err)
 	}
-	replayed, err = handlers.DisableRoute(t.Context(), writer, clock, principal, disable)
-	if err != nil || !replayed {
-		t.Fatalf("disable replay replayed=%v error=%v", replayed, err)
+	revision, replayed, err = handlers.DisableRoute(t.Context(), writer, clock, principal, disable)
+	if err != nil || !replayed || revision != 2 {
+		t.Fatalf("disable replay revision=%d replayed=%v error=%v", revision, replayed, err)
 	}
 	stale := disable
 	stale.MutationID = "mutation-disable-stale"
 	stale.DisabledRouteRevision = "route-disabled-2"
-	if _, err := handlers.DisableRoute(t.Context(), writer, clock, principal, stale); !errors.Is(err, domain.ErrConfigurationConflict) {
+	if _, _, err := handlers.DisableRoute(t.Context(), writer, clock, principal, stale); !errors.Is(err, domain.ErrConfigurationConflict) {
 		t.Fatalf("stale disable error=%v", err)
 	}
-	reenable := configurationRouteCommand("route-2", "route-disabled-1")
+	reenable := configurationRouteCommand("route-2", 2)
 	reenable.MutationID = "mutation-reenable"
 	if _, _, err := handlers.PublishRoute(t.Context(), writer, clock, principal, reenable); err != nil {
 		t.Fatal(err)
@@ -465,38 +476,43 @@ func TestSQLConfigurationWriterRetiresPricingAndImmediatelyStopsRoutes(t *testin
 	}
 	if _, _, err := handlers.PublishRoute(
 		t.Context(), writer, clock, configurationPrincipal("tenant-a", domain.CapabilityRouteManage),
-		configurationRouteCommand("route-1", ""),
+		configurationRouteCommand("route-1", 0),
 	); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := resolver.Resolve(t.Context(), validRoutePrincipal("tenant-a"), "primary", "route-1"); err != nil {
 		t.Fatal(err)
 	}
-	retireCommand := handlers.RetirePricingCommand{MutationID: "mutation-retire-1", PricingRevision: "pricing-1"}
-	replayed, err := handlers.RetirePricing(t.Context(), writer, clock, pricingPrincipal, retireCommand)
-	if err != nil || replayed {
-		t.Fatalf("retire replayed=%v error=%v", replayed, err)
+	retireCommand := handlers.RetirePricingCommand{MutationID: "mutation-retire-1", PricingRevision: "pricing-1", ExpectedRevision: 1}
+	revision, replayed, err := handlers.RetirePricing(t.Context(), writer, clock, pricingPrincipal, retireCommand)
+	if err != nil || replayed || revision != 2 {
+		t.Fatalf("retire revision=%d replayed=%v error=%v", revision, replayed, err)
 	}
 	if _, err := resolver.Resolve(t.Context(), validRoutePrincipal("tenant-a"), "primary", "route-1"); !errors.Is(err, domain.ErrRouteUnavailable) {
 		t.Fatalf("route with retired pricing remained available: %v", err)
 	}
 	items, err := reader.ListPricingRevisions(t.Context(), "tenant-a", handlers.PricingRevisionCursor{}, 10)
-	if err != nil || len(items) != 1 || items[0].Status != pricingRevisionRetired {
+	if err != nil || len(items) != 1 || items[0].Status != pricingRevisionRetired || items[0].Revision != 2 {
 		t.Fatalf("pricing=%#v error=%v", items, err)
 	}
 	foreignItems, err := reader.ListPricingRevisions(t.Context(), "tenant-b", handlers.PricingRevisionCursor{}, 10)
 	if err != nil || len(foreignItems) != 1 || foreignItems[0].Status != pricingRevisionPublished {
 		t.Fatalf("foreign pricing=%#v error=%v", foreignItems, err)
 	}
-	replayed, err = handlers.RetirePricing(t.Context(), writer, clock, pricingPrincipal, retireCommand)
-	if err != nil || !replayed {
-		t.Fatalf("retire replay replayed=%v error=%v", replayed, err)
+	revision, replayed, err = handlers.RetirePricing(t.Context(), writer, clock, pricingPrincipal, retireCommand)
+	if err != nil || !replayed || revision != 2 {
+		t.Fatalf("retire replay revision=%d replayed=%v error=%v", revision, replayed, err)
+	}
+	staleRetire := retireCommand
+	staleRetire.MutationID = "mutation-retire-stale"
+	if _, _, err := handlers.RetirePricing(t.Context(), writer, clock, pricingPrincipal, staleRetire); !errors.Is(err, domain.ErrConfigurationConflict) {
+		t.Fatalf("stale retirement error=%v", err)
 	}
 	pricingCommand.MutationID = "mutation-pricing-republish"
 	if _, _, err := handlers.PublishPricing(t.Context(), writer, clock, pricingPrincipal, pricingCommand); !errors.Is(err, domain.ErrConfigurationConflict) {
 		t.Fatalf("retired pricing revision was republished: %v", err)
 	}
-	update := configurationRouteCommand("route-2", "route-1")
+	update := configurationRouteCommand("route-2", 1)
 	update.MutationID = "mutation-route-after-retire"
 	if _, _, err := handlers.PublishRoute(
 		t.Context(), writer, clock, configurationPrincipal("tenant-a", domain.CapabilityRouteManage), update,
@@ -557,10 +573,12 @@ func publishRouteDirect(
 	t *testing.T,
 	writer *SQLConfigurationWriter,
 	route domain.RouteDefinition,
-	expectedRevision, mutationID string,
+	expectedRevision int64,
+	mutationID string,
 	now time.Time,
 ) (bool, error) {
 	t.Helper()
+	route.Revision = expectedRevision + 1
 	mutation, err := domain.NewRouteConfigurationMutation(
 		configurationPrincipal(route.TenantID, domain.CapabilityRouteManage), mutationID, route, expectedRevision,
 	)
@@ -600,7 +618,7 @@ func configurationConnection(tenantID string) domain.ProviderConnectionRevision 
 	return domain.ProviderConnectionRevision{
 		TenantID: tenantID, ConnectionKey: "provider", ConnectionRevision: "connection-1", Provider: "openai",
 		Upstream: "https://api.openai.com", CredentialSecretID: "secret-a", CredentialGrantID: "grant-a",
-		CredentialPurpose: "native_model_provider", AuthScheme: "bearer", Status: "active",
+		CredentialPurpose: "native_model_provider", AuthScheme: "bearer", Status: "active", Revision: 1,
 	}
 }
 
@@ -614,9 +632,9 @@ func configurationPricing(revision string) domain.PricingSnapshot {
 	}
 }
 
-func configurationRouteCommand(revision, expected string) handlers.PublishRouteCommand {
+func configurationRouteCommand(revision string, expected int64) handlers.PublishRouteCommand {
 	return handlers.PublishRouteCommand{
-		MutationID: "mutation-" + revision, RouteKey: "primary", RouteRevision: revision, ExpectedRouteRevision: expected,
+		MutationID: "mutation-" + revision, RouteKey: "primary", RouteRevision: revision, ExpectedRevision: expected,
 		ConnectionKey: "provider", ConnectionRevision: "connection-1", PricingRevision: "pricing-1",
 		Protocol: domain.ProtocolOpenAIResponses, UpstreamModel: "gpt-5", MaxRequestBytes: 1024 * 1024,
 		MaxOutputTokens: 4096, MaxRequestsPerMinute: 60, MaxConcurrentInvocations: 10,

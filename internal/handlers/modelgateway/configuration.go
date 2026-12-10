@@ -2,6 +2,7 @@ package modelgateway
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 
@@ -18,19 +19,19 @@ type PublishPricingCapabilities interface {
 }
 
 type RetirePricingCapabilities interface {
-	RetirePricingRevision(context.Context, string, string, domain.ConfigurationMutation, time.Time) (bool, error)
+	RetirePricingRevision(context.Context, string, string, int64, domain.ConfigurationMutation, time.Time) (bool, error)
 }
 
 type PublishRouteCapabilities interface {
-	PublishRoute(context.Context, domain.RouteDefinition, string, domain.ConfigurationMutation, time.Time) (bool, error)
+	PublishRoute(context.Context, domain.RouteDefinition, int64, domain.ConfigurationMutation, time.Time) (bool, error)
 }
 
 type RevokeConnectionCapabilities interface {
-	RevokeConnectionRevision(context.Context, string, string, string, domain.ConfigurationMutation, time.Time) (bool, error)
+	RevokeConnectionRevision(context.Context, string, string, string, int64, domain.ConfigurationMutation, time.Time) (bool, error)
 }
 
 type DisableRouteCapabilities interface {
-	DisableRoute(context.Context, string, string, string, string, domain.ConfigurationMutation, time.Time) (bool, error)
+	DisableRoute(context.Context, string, string, string, int64, domain.ConfigurationMutation, time.Time) (bool, error)
 }
 
 type PublishConnectionCommand struct {
@@ -76,7 +77,7 @@ func PublishConnection(
 		ConnectionRevision: command.ConnectionRevision, Provider: command.Provider, Upstream: command.Upstream,
 		CredentialSecretID: command.CredentialSecretID, CredentialGrantID: command.CredentialGrantID,
 		CredentialPurpose: command.CredentialPurpose, AuthScheme: command.AuthScheme,
-		AuthHeaderName: command.AuthHeaderName, Status: "active",
+		AuthHeaderName: command.AuthHeaderName, Status: "active", Revision: 1,
 	}
 	if connection.Validate() != nil {
 		return domain.ProviderConnectionRevision{}, false, domain.ErrConfigurationInvalid
@@ -117,7 +118,9 @@ func PublishPricing(
 	command.Pricing.PricingRevision = strings.TrimSpace(command.Pricing.PricingRevision)
 	command.Pricing.Currency = strings.TrimSpace(command.Pricing.Currency)
 	command.MutationID = strings.TrimSpace(command.MutationID)
-	record := domain.PricingRevisionRecord{TenantID: principal.TenantID, Pricing: command.Pricing, Status: "published"}
+	record := domain.PricingRevisionRecord{
+		TenantID: principal.TenantID, Pricing: command.Pricing, Status: "published", Revision: 1,
+	}
 	if record.Validate() != nil {
 		return domain.PricingRevisionRecord{}, false, domain.ErrConfigurationInvalid
 	}
@@ -137,8 +140,9 @@ func PublishPricing(
 }
 
 type RetirePricingCommand struct {
-	MutationID      string
-	PricingRevision string
+	MutationID       string
+	PricingRevision  string
+	ExpectedRevision int64
 }
 
 func RetirePricing(
@@ -147,32 +151,39 @@ func RetirePricing(
 	clock Clock,
 	principal domain.ManagementPrincipal,
 	command RetirePricingCommand,
-) (bool, error) {
+) (int64, bool, error) {
 	command.MutationID = strings.TrimSpace(command.MutationID)
 	command.PricingRevision = strings.TrimSpace(command.PricingRevision)
 	if ctx == nil || capabilities == nil || clock == nil ||
 		principal.Validate(domain.CapabilityPricingManage) != nil ||
-		!domain.ValidConfigurationIdentifier(command.PricingRevision) {
-		return false, domain.ErrForbidden
+		!domain.ValidConfigurationIdentifier(command.PricingRevision) ||
+		command.ExpectedRevision < 1 || command.ExpectedRevision == math.MaxInt64 {
+		return 0, false, domain.ErrForbidden
 	}
-	mutation, err := domain.NewPricingRetireMutation(principal, command.MutationID, command.PricingRevision)
+	mutation, err := domain.NewPricingRetireMutation(
+		principal, command.MutationID, command.PricingRevision, command.ExpectedRevision,
+	)
 	if err != nil {
-		return false, domain.ErrForbidden
+		return 0, false, domain.ErrForbidden
 	}
 	now := clock.Now().UTC()
 	if now.IsZero() {
-		return false, domain.ErrConfigurationUnavailable
+		return 0, false, domain.ErrConfigurationUnavailable
 	}
-	return capabilities.RetirePricingRevision(
-		ctx, principal.TenantID, command.PricingRevision, mutation, now,
+	replayed, err := capabilities.RetirePricingRevision(
+		ctx, principal.TenantID, command.PricingRevision, command.ExpectedRevision, mutation, now,
 	)
+	if err != nil {
+		return 0, false, err
+	}
+	return command.ExpectedRevision + 1, replayed, nil
 }
 
 type PublishRouteCommand struct {
 	MutationID                  string
 	RouteKey                    string
 	RouteRevision               string
-	ExpectedRouteRevision       string
+	ExpectedRevision            int64
 	ConnectionKey               string
 	ConnectionRevision          string
 	PricingRevision             string
@@ -189,7 +200,6 @@ func (command PublishRouteCommand) normalize() PublishRouteCommand {
 	command.MutationID = strings.TrimSpace(command.MutationID)
 	command.RouteKey = strings.TrimSpace(command.RouteKey)
 	command.RouteRevision = strings.TrimSpace(command.RouteRevision)
-	command.ExpectedRouteRevision = strings.TrimSpace(command.ExpectedRouteRevision)
 	command.ConnectionKey = strings.TrimSpace(command.ConnectionKey)
 	command.ConnectionRevision = strings.TrimSpace(command.ConnectionRevision)
 	command.PricingRevision = strings.TrimSpace(command.PricingRevision)
@@ -216,11 +226,12 @@ func PublishRoute(
 		MaxRequestsPerMinute:        command.MaxRequestsPerMinute,
 		MaxConcurrentInvocations:    command.MaxConcurrentInvocations,
 		MaxInvocationDurationMillis: command.MaxInvocationDurationMillis, Status: "published",
+		Revision: command.ExpectedRevision + 1,
 	}
-	if route.Validate() != nil || command.ExpectedRouteRevision != "" && !domain.ValidConfigurationIdentifier(command.ExpectedRouteRevision) {
+	if command.ExpectedRevision < 0 || command.ExpectedRevision == math.MaxInt64 || route.Validate() != nil {
 		return domain.RouteDefinition{}, false, domain.ErrConfigurationInvalid
 	}
-	mutation, err := domain.NewRouteConfigurationMutation(principal, command.MutationID, route, command.ExpectedRouteRevision)
+	mutation, err := domain.NewRouteConfigurationMutation(principal, command.MutationID, route, command.ExpectedRevision)
 	if err != nil {
 		return domain.RouteDefinition{}, false, domain.ErrForbidden
 	}
@@ -228,7 +239,7 @@ func PublishRoute(
 	if now.IsZero() {
 		return domain.RouteDefinition{}, false, domain.ErrConfigurationUnavailable
 	}
-	replayed, err := capabilities.PublishRoute(ctx, route, command.ExpectedRouteRevision, mutation, now)
+	replayed, err := capabilities.PublishRoute(ctx, route, command.ExpectedRevision, mutation, now)
 	if err != nil {
 		return domain.RouteDefinition{}, false, err
 	}
@@ -239,6 +250,7 @@ type RevokeConnectionCommand struct {
 	MutationID         string
 	ConnectionKey      string
 	ConnectionRevision string
+	ExpectedRevision   int64
 }
 
 func RevokeConnection(
@@ -247,36 +259,42 @@ func RevokeConnection(
 	clock Clock,
 	principal domain.ManagementPrincipal,
 	command RevokeConnectionCommand,
-) (bool, error) {
+) (int64, bool, error) {
 	command.MutationID = strings.TrimSpace(command.MutationID)
 	command.ConnectionKey = strings.TrimSpace(command.ConnectionKey)
 	command.ConnectionRevision = strings.TrimSpace(command.ConnectionRevision)
 	if ctx == nil || capabilities == nil || clock == nil ||
 		principal.Validate(domain.CapabilityConnectionManage) != nil ||
 		!domain.ValidConfigurationIdentifier(command.ConnectionKey) ||
-		!domain.ValidConfigurationIdentifier(command.ConnectionRevision) {
-		return false, domain.ErrForbidden
+		!domain.ValidConfigurationIdentifier(command.ConnectionRevision) ||
+		command.ExpectedRevision < 1 || command.ExpectedRevision == math.MaxInt64 {
+		return 0, false, domain.ErrForbidden
 	}
 	mutation, err := domain.NewConnectionRevokeMutation(
-		principal, command.MutationID, command.ConnectionKey, command.ConnectionRevision,
+		principal, command.MutationID, command.ConnectionKey, command.ConnectionRevision, command.ExpectedRevision,
 	)
 	if err != nil {
-		return false, domain.ErrForbidden
+		return 0, false, domain.ErrForbidden
 	}
 	now := clock.Now().UTC()
 	if now.IsZero() {
-		return false, domain.ErrConfigurationUnavailable
+		return 0, false, domain.ErrConfigurationUnavailable
 	}
-	return capabilities.RevokeConnectionRevision(
-		ctx, principal.TenantID, command.ConnectionKey, command.ConnectionRevision, mutation, now,
+	replayed, err := capabilities.RevokeConnectionRevision(
+		ctx, principal.TenantID, command.ConnectionKey, command.ConnectionRevision,
+		command.ExpectedRevision, mutation, now,
 	)
+	if err != nil {
+		return 0, false, err
+	}
+	return command.ExpectedRevision + 1, replayed, nil
 }
 
 type DisableRouteCommand struct {
 	MutationID            string
 	RouteKey              string
-	ExpectedRouteRevision string
 	DisabledRouteRevision string
+	ExpectedRevision      int64
 }
 
 func DisableRoute(
@@ -285,31 +303,33 @@ func DisableRoute(
 	clock Clock,
 	principal domain.ManagementPrincipal,
 	command DisableRouteCommand,
-) (bool, error) {
+) (int64, bool, error) {
 	command.MutationID = strings.TrimSpace(command.MutationID)
 	command.RouteKey = strings.TrimSpace(command.RouteKey)
-	command.ExpectedRouteRevision = strings.TrimSpace(command.ExpectedRouteRevision)
 	command.DisabledRouteRevision = strings.TrimSpace(command.DisabledRouteRevision)
 	if ctx == nil || capabilities == nil || clock == nil || principal.Validate(domain.CapabilityRouteManage) != nil ||
 		!domain.ValidConfigurationIdentifier(command.RouteKey) ||
-		!domain.ValidConfigurationIdentifier(command.ExpectedRouteRevision) ||
 		!domain.ValidConfigurationIdentifier(command.DisabledRouteRevision) ||
-		command.ExpectedRouteRevision == command.DisabledRouteRevision {
-		return false, domain.ErrForbidden
+		command.ExpectedRevision < 1 || command.ExpectedRevision == math.MaxInt64 {
+		return 0, false, domain.ErrForbidden
 	}
 	mutation, err := domain.NewRouteDisableMutation(
 		principal, command.MutationID, command.RouteKey,
-		command.ExpectedRouteRevision, command.DisabledRouteRevision,
+		command.DisabledRouteRevision, command.ExpectedRevision,
 	)
 	if err != nil {
-		return false, domain.ErrForbidden
+		return 0, false, domain.ErrForbidden
 	}
 	now := clock.Now().UTC()
 	if now.IsZero() {
-		return false, domain.ErrConfigurationUnavailable
+		return 0, false, domain.ErrConfigurationUnavailable
 	}
-	return capabilities.DisableRoute(
-		ctx, principal.TenantID, command.RouteKey, command.ExpectedRouteRevision,
-		command.DisabledRouteRevision, mutation, now,
+	replayed, err := capabilities.DisableRoute(
+		ctx, principal.TenantID, command.RouteKey, command.DisabledRouteRevision,
+		command.ExpectedRevision, mutation, now,
 	)
+	if err != nil {
+		return 0, false, err
+	}
+	return command.ExpectedRevision + 1, replayed, nil
 }

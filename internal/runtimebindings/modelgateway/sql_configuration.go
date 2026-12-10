@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"time"
 
 	ormdriver "github.com/domainry/domainry-orm/driver"
@@ -63,13 +64,13 @@ func (writer *SQLConfigurationWriter) PublishConnectionRevision(
 		Columns(
 			"tenant_id", "connection_key", "connection_revision", "provider", "upstream_origin",
 			"credential_secret_id", "credential_grant_id", "credential_purpose", "auth_scheme",
-			"auth_header_name", "status", "created_at_ms",
+			"auth_header_name", "status", "revision", "created_at_ms",
 		).
 		Values(
 			connection.TenantID, connection.ConnectionKey, connection.ConnectionRevision,
 			connection.Provider, connection.Upstream, connection.CredentialSecretID,
 			connection.CredentialGrantID, connection.CredentialPurpose, connection.AuthScheme,
-			connection.AuthHeaderName, connection.Status, now.UTC().UnixMilli(),
+			connection.AuthHeaderName, connection.Status, connection.Revision, now.UTC().UnixMilli(),
 		).
 		OnConflictDoNothing("tenant_id", "connection_key", "connection_revision").
 		Build()
@@ -84,15 +85,8 @@ func (writer *SQLConfigurationWriter) PublishConnectionRevision(
 	if err != nil {
 		return false, domain.ErrConfigurationUnavailable
 	}
-	replayed := inserted == 0
-	if inserted != 0 && inserted != 1 {
+	if inserted != 1 {
 		return false, domain.ErrConfigurationConflict
-	}
-	if replayed {
-		stored, loadErr := loadConnectionRevision(ctx, transaction, writer.renderer, connection.TenantID, connection.ConnectionKey, connection.ConnectionRevision)
-		if loadErr != nil || stored != connection {
-			return false, domain.ErrConfigurationConflict
-		}
 	}
 	if err := persistConfigurationMutation(
 		ctx, transaction, writer.profile, writer.renderer, mutation, connectionAuditEvent(connection, mutation, now), now,
@@ -102,7 +96,7 @@ func (writer *SQLConfigurationWriter) PublishConnectionRevision(
 	if err := transaction.Commit(ctx); err != nil {
 		return false, domain.ErrConfigurationUnavailable
 	}
-	return replayed, nil
+	return false, nil
 }
 
 func (writer *SQLConfigurationWriter) PublishPricingRevision(
@@ -141,7 +135,7 @@ func (writer *SQLConfigurationWriter) PublishPricingRevision(
 			"output_provider_micros_per_million", "cache_read_provider_micros_per_million",
 			"cache_write_provider_micros_per_million", "input_credit_units_per_million",
 			"output_credit_units_per_million", "cache_read_credit_units_per_million",
-			"cache_write_credit_units_per_million", "status", "created_at_ms",
+			"cache_write_credit_units_per_million", "status", "revision", "created_at_ms",
 		).
 		Values(
 			pricing.TenantID, value.PricingRevision, value.Currency,
@@ -149,7 +143,7 @@ func (writer *SQLConfigurationWriter) PublishPricingRevision(
 			value.CacheReadProviderMicrosPerMillion, value.CacheWriteProviderMicrosPerMillion,
 			value.InputCreditUnitsPerMillion, value.OutputCreditUnitsPerMillion,
 			value.CacheReadCreditUnitsPerMillion, value.CacheWriteCreditUnitsPerMillion,
-			pricing.Status, now.UTC().UnixMilli(),
+			pricing.Status, pricing.Revision, now.UTC().UnixMilli(),
 		).
 		OnConflictDoNothing("tenant_id", "pricing_revision").
 		Build()
@@ -164,15 +158,8 @@ func (writer *SQLConfigurationWriter) PublishPricingRevision(
 	if err != nil {
 		return false, domain.ErrConfigurationUnavailable
 	}
-	replayed := inserted == 0
-	if inserted != 0 && inserted != 1 {
+	if inserted != 1 {
 		return false, domain.ErrConfigurationConflict
-	}
-	if replayed {
-		stored, loadErr := loadPricingRevision(ctx, transaction, writer.renderer, pricing.TenantID, value.PricingRevision)
-		if loadErr != nil || stored != pricing {
-			return false, domain.ErrConfigurationConflict
-		}
 	}
 	if err := persistConfigurationMutation(
 		ctx, transaction, writer.profile, writer.renderer, mutation, pricingAuditEvent(pricing, mutation, now), now,
@@ -182,21 +169,22 @@ func (writer *SQLConfigurationWriter) PublishPricingRevision(
 	if err := transaction.Commit(ctx); err != nil {
 		return false, domain.ErrConfigurationUnavailable
 	}
-	return replayed, nil
+	return false, nil
 }
 
 func (writer *SQLConfigurationWriter) RetirePricingRevision(
 	ctx context.Context,
 	tenantID, pricingRevision string,
+	expectedRevision int64,
 	mutation domain.ConfigurationMutation,
 	now time.Time,
 ) (bool, error) {
 	if writer == nil || writer.database == nil || writer.profile == nil || writer.renderer == nil || ctx == nil ||
 		!domain.ValidConfigurationIdentifier(tenantID) || !domain.ValidConfigurationIdentifier(pricingRevision) ||
-		now.IsZero() ||
+		expectedRevision < 1 || expectedRevision == math.MaxInt64 || now.IsZero() ||
 		mutation.Validate(tenantID, domain.CapabilityPricingManage, domain.OperationPricingRetire) != nil ||
 		mutation.CommandDigest != domain.ConfigurationMutationFingerprint(
-			mutation.Principal, domain.PricingRetireFingerprint(tenantID, pricingRevision),
+			mutation.Principal, domain.PricingRetireFingerprint(tenantID, pricingRevision, expectedRevision),
 		) {
 		return false, domain.ErrConfigurationInvalid
 	}
@@ -224,31 +212,30 @@ func (writer *SQLConfigurationWriter) RetirePricingRevision(
 		}
 		return false, domain.ErrConfigurationUnavailable
 	}
-	noChange := pricing.Status == pricingRevisionRetired
-	if !noChange {
-		if pricing.Status != pricingRevisionPublished {
-			return false, domain.ErrConfigurationConflict
-		}
-		statement, arguments, buildErr := query.NewUpdateBuilder(writer.renderer, modelPricingRevisionTable).
-			Set("status", pricingRevisionRetired).
-			Where(query.And(
-				query.Equal("tenant_id", tenantID), query.Equal("pricing_revision", pricingRevision),
-				query.Equal("status", pricingRevisionPublished),
-			)).
-			Build()
-		if buildErr != nil {
-			return false, domain.ErrConfigurationUnavailable
-		}
-		result, updateErr := transaction.ExecContext(ctx, statement, arguments...)
-		if updateErr != nil {
-			return false, classifyConfigurationError(writer.profile, updateErr)
-		}
-		changed, rowsErr := result.RowsAffected()
-		if rowsErr != nil || changed != 1 {
-			return false, domain.ErrConfigurationConflict
-		}
-		pricing.Status = pricingRevisionRetired
+	if pricing.Status != pricingRevisionPublished || pricing.Revision != expectedRevision {
+		return false, domain.ErrConfigurationConflict
 	}
+	statement, arguments, buildErr := query.NewUpdateBuilder(writer.renderer, modelPricingRevisionTable).
+		Set("status", pricingRevisionRetired).
+		Set("revision", expectedRevision+1).
+		Where(query.And(
+			query.Equal("tenant_id", tenantID), query.Equal("pricing_revision", pricingRevision),
+			query.Equal("status", pricingRevisionPublished), query.Equal("revision", expectedRevision),
+		)).
+		Build()
+	if buildErr != nil {
+		return false, domain.ErrConfigurationUnavailable
+	}
+	result, updateErr := transaction.ExecContext(ctx, statement, arguments...)
+	if updateErr != nil {
+		return false, classifyConfigurationError(writer.profile, updateErr)
+	}
+	changed, rowsErr := result.RowsAffected()
+	if rowsErr != nil || changed != 1 {
+		return false, domain.ErrConfigurationConflict
+	}
+	pricing.Status = pricingRevisionRetired
+	pricing.Revision = expectedRevision + 1
 	if err := persistConfigurationMutation(
 		ctx, transaction, writer.profile, writer.renderer, mutation, pricingAuditEvent(pricing, mutation, now), now,
 	); err != nil {
@@ -257,19 +244,19 @@ func (writer *SQLConfigurationWriter) RetirePricingRevision(
 	if err := transaction.Commit(ctx); err != nil {
 		return false, domain.ErrConfigurationUnavailable
 	}
-	return noChange, nil
+	return false, nil
 }
 
 func (writer *SQLConfigurationWriter) PublishRoute(
 	ctx context.Context,
 	route domain.RouteDefinition,
-	expectedRevision string,
+	expectedRevision int64,
 	mutation domain.ConfigurationMutation,
 	now time.Time,
 ) (bool, error) {
 	if writer == nil || writer.database == nil || writer.profile == nil || writer.renderer == nil ||
 		ctx == nil || route.Validate() != nil || route.Status != modelRoutePublished || now.IsZero() ||
-		expectedRevision != "" && !domain.ValidConfigurationIdentifier(expectedRevision) ||
+		expectedRevision < 0 || expectedRevision == math.MaxInt64 || route.Revision != expectedRevision+1 ||
 		mutation.Validate(route.TenantID, domain.CapabilityRouteManage, domain.OperationRoutePublish) != nil ||
 		mutation.CommandDigest != domain.ConfigurationMutationFingerprint(
 			mutation.Principal, domain.RouteConfigurationFingerprint(route, expectedRevision),
@@ -299,7 +286,7 @@ func (writer *SQLConfigurationWriter) PublishRoute(
 	case errors.Is(loadErr, domain.ErrConfigurationUnavailable):
 		return false, loadErr
 	case errors.Is(loadErr, sql.ErrNoRows):
-		if expectedRevision != "" {
+		if expectedRevision != 0 {
 			return false, domain.ErrConfigurationConflict
 		}
 		inserted, insertErr := insertRouteDefinition(ctx, transaction, writer.renderer, route, now)
@@ -311,7 +298,7 @@ func (writer *SQLConfigurationWriter) PublishRoute(
 		}
 	case loadErr != nil:
 		return false, domain.ErrConfigurationUnavailable
-	case expectedRevision == "" || current.RouteRevision != expectedRevision || route.RouteRevision == expectedRevision:
+	case expectedRevision < 1 || current.Revision != expectedRevision || route.RouteRevision == current.RouteRevision:
 		return false, domain.ErrConfigurationConflict
 	default:
 		updated, updateErr := updateRouteDefinition(ctx, transaction, writer.renderer, route, expectedRevision, now)
@@ -336,15 +323,18 @@ func (writer *SQLConfigurationWriter) PublishRoute(
 func (writer *SQLConfigurationWriter) RevokeConnectionRevision(
 	ctx context.Context,
 	tenantID, connectionKey, connectionRevision string,
+	expectedRevision int64,
 	mutation domain.ConfigurationMutation,
 	now time.Time,
 ) (bool, error) {
 	if writer == nil || writer.database == nil || writer.profile == nil || writer.renderer == nil || ctx == nil ||
 		!domain.ValidConfigurationIdentifier(tenantID) || !domain.ValidConfigurationIdentifier(connectionKey) ||
-		!domain.ValidConfigurationIdentifier(connectionRevision) || now.IsZero() ||
+		!domain.ValidConfigurationIdentifier(connectionRevision) || expectedRevision < 1 ||
+		expectedRevision == math.MaxInt64 || now.IsZero() ||
 		mutation.Validate(tenantID, domain.CapabilityConnectionManage, domain.OperationConnectionRevoke) != nil ||
 		mutation.CommandDigest != domain.ConfigurationMutationFingerprint(
-			mutation.Principal, domain.ConnectionRevokeFingerprint(tenantID, connectionKey, connectionRevision),
+			mutation.Principal,
+			domain.ConnectionRevokeFingerprint(tenantID, connectionKey, connectionRevision, expectedRevision),
 		) {
 		return false, domain.ErrConfigurationInvalid
 	}
@@ -372,29 +362,31 @@ func (writer *SQLConfigurationWriter) RevokeConnectionRevision(
 		}
 		return false, domain.ErrConfigurationUnavailable
 	}
-	noChange := connection.Status == providerConnectionRevoked
-	if !noChange {
-		statement, arguments, buildErr := query.NewUpdateBuilder(writer.renderer, modelProviderConnectionTable).
-			Set("status", providerConnectionRevoked).
-			Where(query.And(
-				query.Equal("tenant_id", tenantID), query.Equal("connection_key", connectionKey),
-				query.Equal("connection_revision", connectionRevision),
-				query.Equal("status", providerConnectionActive),
-			)).
-			Build()
-		if buildErr != nil {
-			return false, domain.ErrConfigurationUnavailable
-		}
-		result, updateErr := transaction.ExecContext(ctx, statement, arguments...)
-		if updateErr != nil {
-			return false, classifyConfigurationError(writer.profile, updateErr)
-		}
-		changed, rowsErr := result.RowsAffected()
-		if rowsErr != nil || changed != 1 {
-			return false, domain.ErrConfigurationConflict
-		}
-		connection.Status = providerConnectionRevoked
+	if connection.Status != providerConnectionActive || connection.Revision != expectedRevision {
+		return false, domain.ErrConfigurationConflict
 	}
+	statement, arguments, buildErr := query.NewUpdateBuilder(writer.renderer, modelProviderConnectionTable).
+		Set("status", providerConnectionRevoked).
+		Set("revision", expectedRevision+1).
+		Where(query.And(
+			query.Equal("tenant_id", tenantID), query.Equal("connection_key", connectionKey),
+			query.Equal("connection_revision", connectionRevision),
+			query.Equal("status", providerConnectionActive), query.Equal("revision", expectedRevision),
+		)).
+		Build()
+	if buildErr != nil {
+		return false, domain.ErrConfigurationUnavailable
+	}
+	result, updateErr := transaction.ExecContext(ctx, statement, arguments...)
+	if updateErr != nil {
+		return false, classifyConfigurationError(writer.profile, updateErr)
+	}
+	changed, rowsErr := result.RowsAffected()
+	if rowsErr != nil || changed != 1 {
+		return false, domain.ErrConfigurationConflict
+	}
+	connection.Status = providerConnectionRevoked
+	connection.Revision = expectedRevision + 1
 	if err := persistConfigurationMutation(
 		ctx, transaction, writer.profile, writer.renderer, mutation, connectionAuditEvent(connection, mutation, now), now,
 	); err != nil {
@@ -403,22 +395,24 @@ func (writer *SQLConfigurationWriter) RevokeConnectionRevision(
 	if err := transaction.Commit(ctx); err != nil {
 		return false, domain.ErrConfigurationUnavailable
 	}
-	return noChange, nil
+	return false, nil
 }
 
 func (writer *SQLConfigurationWriter) DisableRoute(
 	ctx context.Context,
-	tenantID, routeKey, expectedRevision, disabledRevision string,
+	tenantID, routeKey, disabledRouteRevision string,
+	expectedRevision int64,
 	mutation domain.ConfigurationMutation,
 	now time.Time,
 ) (bool, error) {
 	if writer == nil || writer.database == nil || writer.profile == nil || writer.renderer == nil || ctx == nil ||
 		!domain.ValidConfigurationIdentifier(tenantID) || !domain.ValidConfigurationIdentifier(routeKey) ||
-		!domain.ValidConfigurationIdentifier(expectedRevision) || !domain.ValidConfigurationIdentifier(disabledRevision) ||
-		expectedRevision == disabledRevision || now.IsZero() ||
+		!domain.ValidConfigurationIdentifier(disabledRouteRevision) || expectedRevision < 1 ||
+		expectedRevision == math.MaxInt64 || now.IsZero() ||
 		mutation.Validate(tenantID, domain.CapabilityRouteManage, domain.OperationRouteDisable) != nil ||
 		mutation.CommandDigest != domain.ConfigurationMutationFingerprint(
-			mutation.Principal, domain.RouteDisableFingerprint(tenantID, routeKey, expectedRevision, disabledRevision),
+			mutation.Principal,
+			domain.RouteDisableFingerprint(tenantID, routeKey, disabledRouteRevision, expectedRevision),
 		) {
 		return false, domain.ErrConfigurationInvalid
 	}
@@ -446,34 +440,34 @@ func (writer *SQLConfigurationWriter) DisableRoute(
 		}
 		return false, domain.ErrConfigurationUnavailable
 	}
-	noChange := route.Status == modelRouteDisabled && route.RouteRevision == disabledRevision
-	if !noChange {
-		if route.Status != modelRoutePublished || route.RouteRevision != expectedRevision {
-			return false, domain.ErrConfigurationConflict
-		}
-		statement, arguments, buildErr := query.NewUpdateBuilder(writer.renderer, modelRouteTable).
-			Set("route_revision", disabledRevision).
-			Set("status", modelRouteDisabled).
-			Set("updated_at_ms", now.UTC().UnixMilli()).
-			Where(query.And(
-				query.Equal("tenant_id", tenantID), query.Equal("route_key", routeKey),
-				query.Equal("route_revision", expectedRevision), query.Equal("status", modelRoutePublished),
-			)).
-			Build()
-		if buildErr != nil {
-			return false, domain.ErrConfigurationUnavailable
-		}
-		result, updateErr := transaction.ExecContext(ctx, statement, arguments...)
-		if updateErr != nil {
-			return false, classifyConfigurationError(writer.profile, updateErr)
-		}
-		changed, rowsErr := result.RowsAffected()
-		if rowsErr != nil || changed != 1 {
-			return false, domain.ErrConfigurationConflict
-		}
-		route.RouteRevision = disabledRevision
-		route.Status = modelRouteDisabled
+	if route.Status != modelRoutePublished || route.Revision != expectedRevision ||
+		route.RouteRevision == disabledRouteRevision {
+		return false, domain.ErrConfigurationConflict
 	}
+	statement, arguments, buildErr := query.NewUpdateBuilder(writer.renderer, modelRouteTable).
+		Set("route_revision", disabledRouteRevision).
+		Set("status", modelRouteDisabled).
+		Set("revision", expectedRevision+1).
+		Set("updated_at_ms", now.UTC().UnixMilli()).
+		Where(query.And(
+			query.Equal("tenant_id", tenantID), query.Equal("route_key", routeKey),
+			query.Equal("status", modelRoutePublished), query.Equal("revision", expectedRevision),
+		)).
+		Build()
+	if buildErr != nil {
+		return false, domain.ErrConfigurationUnavailable
+	}
+	result, updateErr := transaction.ExecContext(ctx, statement, arguments...)
+	if updateErr != nil {
+		return false, classifyConfigurationError(writer.profile, updateErr)
+	}
+	changed, rowsErr := result.RowsAffected()
+	if rowsErr != nil || changed != 1 {
+		return false, domain.ErrConfigurationConflict
+	}
+	route.RouteRevision = disabledRouteRevision
+	route.Status = modelRouteDisabled
+	route.Revision = expectedRevision + 1
 	if err := persistConfigurationMutation(
 		ctx, transaction, writer.profile, writer.renderer, mutation, routeAuditEvent(route, mutation, now), now,
 	); err != nil {
@@ -482,42 +476,7 @@ func (writer *SQLConfigurationWriter) DisableRoute(
 	if err := transaction.Commit(ctx); err != nil {
 		return false, domain.ErrConfigurationUnavailable
 	}
-	return noChange, nil
-}
-
-func loadConnectionRevision(
-	ctx context.Context,
-	database sqlhost.DBTX,
-	renderer query.Renderer,
-	tenantID, connectionKey, connectionRevision string,
-) (domain.ProviderConnectionRevision, error) {
-	statement, arguments, err := query.NewSelectBuilder(renderer, modelProviderConnectionTable).
-		Columns(
-			"tenant_id", "connection_key", "connection_revision", "provider", "upstream_origin",
-			"credential_secret_id", "credential_grant_id", "credential_purpose", "auth_scheme",
-			"auth_header_name", "status",
-		).
-		Where(query.And(
-			query.Equal("tenant_id", tenantID), query.Equal("connection_key", connectionKey),
-			query.Equal("connection_revision", connectionRevision),
-		)).
-		Build()
-	if err != nil {
-		return domain.ProviderConnectionRevision{}, domain.ErrConfigurationUnavailable
-	}
-	var value domain.ProviderConnectionRevision
-	err = database.QueryRowContext(ctx, statement, arguments...).Scan(
-		&value.TenantID, &value.ConnectionKey, &value.ConnectionRevision, &value.Provider, &value.Upstream,
-		&value.CredentialSecretID, &value.CredentialGrantID, &value.CredentialPurpose,
-		&value.AuthScheme, &value.AuthHeaderName, &value.Status,
-	)
-	if err != nil {
-		return domain.ProviderConnectionRevision{}, err
-	}
-	if value.Validate() != nil || value.TenantID != tenantID || value.ConnectionKey != connectionKey || value.ConnectionRevision != connectionRevision {
-		return domain.ProviderConnectionRevision{}, domain.ErrConfigurationConflict
-	}
-	return value, nil
+	return false, nil
 }
 
 func loadConnectionRevisionForUpdate(
@@ -531,7 +490,7 @@ func loadConnectionRevisionForUpdate(
 		Columns(
 			"tenant_id", "connection_key", "connection_revision", "provider", "upstream_origin",
 			"credential_secret_id", "credential_grant_id", "credential_purpose", "auth_scheme",
-			"auth_header_name", "status",
+			"auth_header_name", "status", "revision",
 		).
 		Where(query.And(
 			query.Equal("tenant_id", tenantID), query.Equal("connection_key", connectionKey),
@@ -549,7 +508,7 @@ func loadConnectionRevisionForUpdate(
 	err = database.QueryRowContext(ctx, statement, arguments...).Scan(
 		&value.TenantID, &value.ConnectionKey, &value.ConnectionRevision, &value.Provider, &value.Upstream,
 		&value.CredentialSecretID, &value.CredentialGrantID, &value.CredentialPurpose,
-		&value.AuthScheme, &value.AuthHeaderName, &value.Status,
+		&value.AuthScheme, &value.AuthHeaderName, &value.Status, &value.Revision,
 	)
 	if err != nil {
 		return domain.ProviderConnectionRevision{}, err
@@ -557,43 +516,6 @@ func loadConnectionRevisionForUpdate(
 	if value.Validate() != nil || value.TenantID != tenantID || value.ConnectionKey != connectionKey ||
 		value.ConnectionRevision != connectionRevision {
 		return domain.ProviderConnectionRevision{}, domain.ErrConfigurationConflict
-	}
-	return value, nil
-}
-
-func loadPricingRevision(
-	ctx context.Context,
-	database sqlhost.DBTX,
-	renderer query.Renderer,
-	tenantID, pricingRevision string,
-) (domain.PricingRevisionRecord, error) {
-	statement, arguments, err := query.NewSelectBuilder(renderer, modelPricingRevisionTable).
-		Columns(
-			"tenant_id", "pricing_revision", "currency", "input_provider_micros_per_million",
-			"output_provider_micros_per_million", "cache_read_provider_micros_per_million",
-			"cache_write_provider_micros_per_million", "input_credit_units_per_million",
-			"output_credit_units_per_million", "cache_read_credit_units_per_million",
-			"cache_write_credit_units_per_million", "status",
-		).
-		Where(query.And(query.Equal("tenant_id", tenantID), query.Equal("pricing_revision", pricingRevision))).
-		Build()
-	if err != nil {
-		return domain.PricingRevisionRecord{}, domain.ErrConfigurationUnavailable
-	}
-	var value domain.PricingRevisionRecord
-	err = database.QueryRowContext(ctx, statement, arguments...).Scan(
-		&value.TenantID, &value.Pricing.PricingRevision, &value.Pricing.Currency,
-		&value.Pricing.InputProviderMicrosPerMillion, &value.Pricing.OutputProviderMicrosPerMillion,
-		&value.Pricing.CacheReadProviderMicrosPerMillion, &value.Pricing.CacheWriteProviderMicrosPerMillion,
-		&value.Pricing.InputCreditUnitsPerMillion, &value.Pricing.OutputCreditUnitsPerMillion,
-		&value.Pricing.CacheReadCreditUnitsPerMillion, &value.Pricing.CacheWriteCreditUnitsPerMillion,
-		&value.Status,
-	)
-	if err != nil {
-		return domain.PricingRevisionRecord{}, err
-	}
-	if value.Validate() != nil || value.TenantID != tenantID || value.Pricing.PricingRevision != pricingRevision {
-		return domain.PricingRevisionRecord{}, domain.ErrConfigurationConflict
 	}
 	return value, nil
 }
@@ -611,7 +533,7 @@ func loadPricingRevisionForUpdate(
 			"output_provider_micros_per_million", "cache_read_provider_micros_per_million",
 			"cache_write_provider_micros_per_million", "input_credit_units_per_million",
 			"output_credit_units_per_million", "cache_read_credit_units_per_million",
-			"cache_write_credit_units_per_million", "status",
+			"cache_write_credit_units_per_million", "status", "revision",
 		).
 		Where(query.And(query.Equal("tenant_id", tenantID), query.Equal("pricing_revision", pricingRevision)))
 	locked, err := profile.ApplyClaimLock(selector, false)
@@ -629,7 +551,7 @@ func loadPricingRevisionForUpdate(
 		&value.Pricing.CacheReadProviderMicrosPerMillion, &value.Pricing.CacheWriteProviderMicrosPerMillion,
 		&value.Pricing.InputCreditUnitsPerMillion, &value.Pricing.OutputCreditUnitsPerMillion,
 		&value.Pricing.CacheReadCreditUnitsPerMillion, &value.Pricing.CacheWriteCreditUnitsPerMillion,
-		&value.Status,
+		&value.Status, &value.Revision,
 	)
 	if err != nil {
 		return domain.PricingRevisionRecord{}, err
@@ -693,7 +615,7 @@ func loadRouteDefinitionForUpdate(
 		Columns(
 			"tenant_id", "route_key", "route_revision", "connection_key", "connection_revision",
 			"pricing_revision", "protocol", "upstream_model", "max_request_bytes", "max_output_tokens",
-			"max_requests_per_minute", "max_concurrent_invocations", "max_invocation_duration_ms", "status",
+			"max_requests_per_minute", "max_concurrent_invocations", "max_invocation_duration_ms", "status", "revision",
 		).
 		Where(query.And(query.Equal("tenant_id", tenantID), query.Equal("route_key", routeKey)))
 	locked, err := profile.ApplyClaimLock(selector, false)
@@ -710,7 +632,7 @@ func loadRouteDefinitionForUpdate(
 		&route.TenantID, &route.RouteKey, &route.RouteRevision, &route.ConnectionKey,
 		&route.ConnectionRevision, &route.PricingRevision, &protocol, &route.UpstreamModel,
 		&route.MaxRequestBytes, &route.MaxOutputTokens, &route.MaxRequestsPerMinute,
-		&route.MaxConcurrentInvocations, &route.MaxInvocationDurationMillis, &route.Status,
+		&route.MaxConcurrentInvocations, &route.MaxInvocationDurationMillis, &route.Status, &route.Revision,
 	)
 	if err != nil {
 		return domain.RouteDefinition{}, err
@@ -734,13 +656,13 @@ func insertRouteDefinition(
 			"tenant_id", "route_key", "route_revision", "connection_key", "connection_revision",
 			"pricing_revision", "protocol", "upstream_model", "max_request_bytes", "max_output_tokens",
 			"max_requests_per_minute", "max_concurrent_invocations", "max_invocation_duration_ms",
-			"status", "updated_at_ms",
+			"status", "revision", "updated_at_ms",
 		).
 		Values(
 			route.TenantID, route.RouteKey, route.RouteRevision, route.ConnectionKey, route.ConnectionRevision,
 			route.PricingRevision, string(route.Protocol), route.UpstreamModel, route.MaxRequestBytes,
 			route.MaxOutputTokens, route.MaxRequestsPerMinute, route.MaxConcurrentInvocations,
-			route.MaxInvocationDurationMillis, route.Status, now.UTC().UnixMilli(),
+			route.MaxInvocationDurationMillis, route.Status, route.Revision, now.UTC().UnixMilli(),
 		).
 		OnConflictDoNothing("tenant_id", "route_key").
 		Build()
@@ -759,7 +681,7 @@ func updateRouteDefinition(
 	database sqlhost.DBTX,
 	renderer query.Renderer,
 	route domain.RouteDefinition,
-	expectedRevision string,
+	expectedRevision int64,
 	now time.Time,
 ) (int64, error) {
 	statement, arguments, err := query.NewUpdateBuilder(renderer, modelRouteTable).
@@ -775,10 +697,11 @@ func updateRouteDefinition(
 		Set("max_concurrent_invocations", route.MaxConcurrentInvocations).
 		Set("max_invocation_duration_ms", route.MaxInvocationDurationMillis).
 		Set("status", route.Status).
+		Set("revision", route.Revision).
 		Set("updated_at_ms", now.UTC().UnixMilli()).
 		Where(query.And(
 			query.Equal("tenant_id", route.TenantID), query.Equal("route_key", route.RouteKey),
-			query.Equal("route_revision", expectedRevision),
+			query.Equal("revision", expectedRevision),
 		)).
 		Build()
 	if err != nil {
