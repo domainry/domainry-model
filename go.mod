@@ -3,9 +3,9 @@ module github.com/domainry/praxis-llm-gateway
 go 1.27.4
 
 require (
-	github.com/domainry/domainry-identity-sdk v0.1.54
+	github.com/domainry/domainry-identity-sdk v0.1.58
 	github.com/domainry/domainry-orm v0.1.37
-	github.com/domainry/praxis-identity v0.0.0-20261209063925-a7edaaebb12f
+	github.com/domainry/praxis-identity v0.2.0
 	github.com/domainry/praxis-protocol/go/v9 v9.3.0
 	github.com/go-sql-driver/mysql v1.10.0
 	github.com/jackc/pgx/v5 v5.10.0
